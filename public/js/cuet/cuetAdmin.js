@@ -903,25 +903,41 @@
   // =========================================================================
   async function renderExcelUpload(container, isStillHere) {
     try {
-      await global.CUET_API.swrMany(['/admin/subjects', '/admin/mcq-excel/history'], ([subjRes, histRes]) => {
+      await global.CUET_API.swrMany(['/admin/subjects', '/admin/units', '/admin/mcq-excel/history'], ([subjRes, unitRes, histRes]) => {
       const subjects = subjRes.subjects || [];
+      const units = unitRes.units || [];
+      state.subjectsCache = subjects;
+      state.unitsCache = units;
       const history = histRes.history || [];
+
+      const buildUnitOptions = (subjId) => {
+        const subUnits = units.filter((u) => String(u.subject_id) === String(subjId));
+        return `<option value="">Map from Excel Column (Unit Number / Unit Name)</option>` +
+          subUnits.map((u) => `<option value="${u.id}">Unit ${u.unit_number}: ${esc(u.name)}</option>`).join('');
+      };
+      const initialSubjId = subjects[0] ? subjects[0].id : '';
 
       container.innerHTML = `
         <div class="cuet-page-header">
           <div>
             <h1 class="cuet-page-title">Excel MCQ Bulk Upload</h1>
-            <p class="cuet-page-sub">Upload one Excel file per subject with Unit Number / Unit Name mapping and duplicate detection.</p>
+            <p class="cuet-page-sub">Select a Subject and optionally a specific Unit (or map per-row via Excel&apos;s Unit Number / Unit Name column).</p>
           </div>
           <button type="button" class="cuet-btn cuet-btn-accent" id="btn-dl-template"><i class="fa-solid fa-download"></i> Download Sample Excel Template</button>
         </div>
 
         <div class="cuet-card">
-          <div class="cuet-grid-3" style="margin-bottom:14px;">
+          <div class="cuet-grid-2" style="margin-bottom:14px;">
             <div class="cuet-field">
               <label>Target Subject *</label>
               <select id="xl-subject" class="cuet-select">
                 ${subjects.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="cuet-field">
+              <label>Target Unit (Optional)</label>
+              <select id="xl-unit" class="cuet-select">
+                ${buildUnitOptions(initialSubjId)}
               </select>
             </div>
             <div class="cuet-field">
@@ -938,6 +954,10 @@
                 <option value="partial">Partial Upload (Import valid, skip invalid/duplicate)</option>
               </select>
             </div>
+          </div>
+
+          <div id="xl-no-units-warn" class="cuet-alert cuet-alert-warning ${units.some((u) => String(u.subject_id) === String(initialSubjId)) ? 'hidden' : ''}" style="margin-bottom:14px;">
+            <strong>No Units Created Yet:</strong> Please add at least one unit under <strong>Subjects &amp; Units</strong> for the selected subject before uploading Excel MCQs.
           </div>
 
           <div id="xl-replace-warn" class="cuet-alert cuet-alert-warning hidden" style="margin-bottom:14px;">
@@ -980,10 +1000,19 @@
         </div>
       `;
 
+      const subjSel = container.querySelector('#xl-subject');
+      const unitSel = container.querySelector('#xl-unit');
+      const noUnitsWarn = container.querySelector('#xl-no-units-warn');
       const importModeSel = container.querySelector('#xl-import-mode');
       const warnBox = container.querySelector('#xl-replace-warn');
       const importBtn = container.querySelector('#xl-import-btn');
       const previewArea = container.querySelector('#xl-preview-area');
+
+      subjSel.addEventListener('change', () => {
+        unitSel.innerHTML = buildUnitOptions(subjSel.value);
+        const hasUnits = units.some((u) => String(u.subject_id) === String(subjSel.value));
+        if (noUnitsWarn) noUnitsWarn.classList.toggle('hidden', hasUnits);
+      });
 
       importModeSel.addEventListener('change', () => {
         warnBox.classList.toggle('hidden', importModeSel.value !== 'replace_all');
@@ -1003,7 +1032,8 @@
           const b64 = await fileToBase64(file);
           state.excelSelectedFile = { file_name: file.name, file_base64: b64 };
           const res = await global.CUET_API.post('/admin/mcq-excel/preview', {
-            subject_id: container.querySelector('#xl-subject').value,
+            subject_id: subjSel.value,
+            target_unit_id: unitSel.value || null,
             import_mode: importModeSel.value,
             file_base64: b64
           });
@@ -1049,7 +1079,8 @@
         }
         try {
           const res = await global.CUET_API.post('/admin/mcq-excel/import', {
-            subject_id: container.querySelector('#xl-subject').value,
+            subject_id: subjSel.value,
+            target_unit_id: unitSel.value || null,
             import_mode: importModeSel.value,
             validation_mode: container.querySelector('#xl-val-mode').value,
             confirm_replace: confirmReplace,

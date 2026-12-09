@@ -1094,7 +1094,7 @@ function pickColumn(row, candidates) {
   return '';
 }
 
-async function analyzeMcqExcel({ subjectId, fileBase64, importMode = 'add_only' }) {
+async function analyzeMcqExcel({ subjectId, targetUnitId = null, fileBase64, importMode = 'add_only' }) {
   const subject = await db.get(`SELECT * FROM cuet_subjects WHERE id = $1`, [subjectId]);
   if (!subject) throw new Error('Selected subject not found.');
 
@@ -1104,6 +1104,14 @@ async function analyzeMcqExcel({ subjectId, fileBase64, importMode = 'add_only' 
   );
   if (!units.length) {
     throw new Error(`No units exist under subject "${subject.name}". Please create units before uploading Excel MCQs.`);
+  }
+
+  let fixedTargetUnit = null;
+  if (targetUnitId) {
+    fixedTargetUnit = units.find((u) => u.id === targetUnitId) || null;
+    if (!fixedTargetUnit) {
+      throw new Error(`Selected Target Unit does not belong to subject "${subject.name}".`);
+    }
   }
 
   const base64Clean = String(fileBase64 || '').replace(/^data:[^;]+;base64,/, '');
@@ -1145,9 +1153,9 @@ async function analyzeMcqExcel({ subjectId, fileBase64, importMode = 'add_only' 
     if (correctAns.startsWith('OPTION ')) correctAns = correctAns.slice(7).trim();
     const quickNote = String(pickColumn(row, ['Quick Note', 'QuickNote', 'Note'])).trim();
 
-    // Match Unit Number or Unit Name
-    let matchedUnit = null;
-    if (unitInput) {
+    // Match Target Unit selector override OR Excel Unit Number / Unit Name column
+    let matchedUnit = fixedTargetUnit || null;
+    if (!matchedUnit && unitInput) {
       const numMatch = unitInput.match(/^(?:unit\s*)?(\d+)$/i);
       if (numMatch) {
         const uNum = parseInt(numMatch[1], 10);
@@ -1160,7 +1168,7 @@ async function analyzeMcqExcel({ subjectId, fileBase64, importMode = 'add_only' 
     }
 
     const rowErrors = [];
-    if (!unitInput) rowErrors.push('Missing Unit Number / Unit Name');
+    if (!fixedTargetUnit && !unitInput) rowErrors.push('Missing Unit Number / Unit Name');
     else if (!matchedUnit) rowErrors.push(`Unit "${unitInput}" does not exist in ${subject.name}`);
     if (!questionText) rowErrors.push('Missing Question text');
     if (!optionA || !optionB || !optionC || !optionD) rowErrors.push('All 4 options (A, B, C, D) are required');
@@ -1225,13 +1233,15 @@ async function analyzeMcqExcel({ subjectId, fileBase64, importMode = 'add_only' 
 
 router.post('/mcq-excel/preview', async (req, res) => {
   try {
-    const { subject_id, file_base64, import_mode = 'add_only' } = req.body || {};
+    const { subject_id, target_unit_id = null, file_base64, import_mode = 'add_only' } = req.body || {};
     const subjId = toInt(subject_id);
+    const unitId = toInt(target_unit_id);
     if (!subjId || !file_base64) {
       return res.status(400).json({ error: 'Subject ID and Excel file are required.' });
     }
     const analysis = await analyzeMcqExcel({
       subjectId: subjId,
+      targetUnitId: unitId,
       fileBase64: file_base64,
       importMode: import_mode === 'replace_all' ? 'replace_all' : 'add_only'
     });
@@ -1254,6 +1264,7 @@ router.post('/mcq-excel/import', async (req, res) => {
   try {
     const {
       subject_id,
+      target_unit_id = null,
       file_name = 'upload.xlsx',
       file_base64,
       import_mode = 'add_only',
@@ -1262,6 +1273,7 @@ router.post('/mcq-excel/import', async (req, res) => {
     } = req.body || {};
 
     const subjId = toInt(subject_id);
+    const unitId = toInt(target_unit_id);
     const cleanImportMode = import_mode === 'replace_all' ? 'replace_all' : 'add_only';
     const cleanValidationMode = validation_mode === 'partial' ? 'partial' : 'strict';
 
@@ -1274,6 +1286,7 @@ router.post('/mcq-excel/import', async (req, res) => {
 
     const analysis = await analyzeMcqExcel({
       subjectId: subjId,
+      targetUnitId: unitId,
       fileBase64: file_base64,
       importMode: cleanImportMode
     });
@@ -1320,11 +1333,18 @@ router.post('/mcq-excel/import', async (req, res) => {
 
     await db.transaction(async (client) => {
       if (cleanImportMode === 'replace_all') {
-        // Soft-archive existing questions so historical attempts remain intact
-        await client.query(
-          `UPDATE cuet_questions SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP WHERE subject_id = $1 AND is_active = TRUE`,
-          [subjId]
-        );
+        // Soft-archive existing questions (unit-scoped if target_unit_id chosen, else whole subject)
+        if (unitId) {
+          await client.query(
+            `UPDATE cuet_questions SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP WHERE subject_id = $1 AND unit_id = $2 AND is_active = TRUE`,
+            [subjId, unitId]
+          );
+        } else {
+          await client.query(
+            `UPDATE cuet_questions SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP WHERE subject_id = $1 AND is_active = TRUE`,
+            [subjId]
+          );
+        }
       }
 
       for (const q of analysis.validRows) {

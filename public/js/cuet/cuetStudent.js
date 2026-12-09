@@ -513,13 +513,6 @@
 
         <div class="cuet-card">
           <div class="cuet-card-header"><h2 class="cuet-card-title">Start or Resume Practice</h2></div>
-          <div class="cuet-actions-row" style="margin-bottom:14px;">
-            <label style="font-size:0.88rem;font-weight:600;">Display Mode:</label>
-            <select id="pr-display-mode" class="cuet-select" style="max-width:250px;">
-              <option value="one" ${res.activeSession && res.activeSession.display_mode === 'one' ? 'selected' : ''}>One Question at a Time</option>
-              <option value="all" ${res.activeSession && res.activeSession.display_mode === 'all' ? 'selected' : ''}>All Questions on One Page</option>
-            </select>
-          </div>
           <div class="cuet-actions-row">
             ${res.activeSession ? `
               <button type="button" class="cuet-btn cuet-btn-primary" id="pr-resume-btn">
@@ -559,7 +552,7 @@
 
       const launchSession = async (mode) => {
         if (!navigator.onLine) return toast('Internet connection required for MCQ practice.', 'error');
-        const dMode = container.querySelector('#pr-display-mode').value;
+        const dMode = 'one';
         try {
           const started = await global.CUET_API.post(`/student/units/${unitId}/practice/start`, {
             mode,
@@ -651,7 +644,6 @@
     if (!p || !p.questions.length) return renderUnitPracticeSetup(container, state.currentUnitId);
     const sum = p.summary || {};
     const pct = sum.total_questions > 0 ? Math.min(100, Math.round((sum.mastered_questions / sum.total_questions) * 100)) : 0;
-    const isOne = p.displayMode === 'one';
     const curQ = p.questions[p.currentIndex];
 
     container.innerHTML = `
@@ -659,10 +651,6 @@
         <div>
           <button type="button" class="cuet-btn cuet-btn-sm cuet-btn-secondary" id="runner-exit" style="margin-bottom:6px;"><i class="fa-solid fa-arrow-left"></i> Unit Practice Overview</button>
           <h1 class="cuet-page-title">${esc(p.subject.name)} &mdash; Unit ${p.unit.unit_number}: ${esc(p.unit.name)}</h1>
-        </div>
-        <div class="cuet-actions-row">
-          <button type="button" class="cuet-btn cuet-btn-sm ${isOne ? 'cuet-btn-primary' : 'cuet-btn-secondary'}" id="mode-one-btn">One at a Time</button>
-          <button type="button" class="cuet-btn cuet-btn-sm ${!isOne ? 'cuet-btn-primary' : 'cuet-btn-secondary'}" id="mode-all-btn">All on One Page</button>
         </div>
       </div>
 
@@ -674,47 +662,29 @@
         <div class="cuet-progress-track"><div class="cuet-progress-fill" style="width:${pct}%"></div></div>
       </div>
 
-      ${isOne ? `
-        ${renderQuestionBlock(curQ, p.currentIndex, p.questions.length)}
-        <div class="cuet-actions-row" style="justify-content:space-between;">
-          <button type="button" class="cuet-btn cuet-btn-secondary" id="pr-prev-q" ${p.currentIndex === 0 ? 'disabled' : ''}><i class="fa-solid fa-arrow-left"></i> Previous</button>
-          <button type="button" class="cuet-btn cuet-btn-primary" id="pr-next-q" ${p.currentIndex >= p.questions.length - 1 ? 'disabled' : ''}>Next Question <i class="fa-solid fa-arrow-right"></i></button>
-        </div>
-      ` : `
-        <div style="display:flex;flex-direction:column;gap:14px;">
-          ${p.questions.map((q, idx) => renderQuestionBlock(q, idx, p.questions.length)).join('')}
-        </div>
-      `}
+      ${renderQuestionBlock(curQ, p.currentIndex, p.questions.length)}
+      <div class="cuet-actions-row" style="justify-content:space-between;">
+        <button type="button" class="cuet-btn cuet-btn-secondary" id="pr-prev-q" ${p.currentIndex === 0 ? 'disabled' : ''}><i class="fa-solid fa-arrow-left"></i> Previous</button>
+        <button type="button" class="cuet-btn cuet-btn-primary" id="pr-next-q" ${p.currentIndex >= p.questions.length - 1 ? 'disabled' : ''}>Next Question <i class="fa-solid fa-arrow-right"></i></button>
+      </div>
     `;
 
     container.querySelector('#runner-exit').addEventListener('click', () => renderUnitPracticeSetup(container, p.unit.id));
-    container.querySelector('#mode-one-btn').addEventListener('click', () => {
-      p.displayMode = 'one';
-      global.CUET_API.patch(`/student/practice/${p.session.id}/position`, { display_mode: 'one' }).catch(() => {});
-      renderPracticeRunner(container);
-    });
-    container.querySelector('#mode-all-btn').addEventListener('click', () => {
-      p.displayMode = 'all';
-      global.CUET_API.patch(`/student/practice/${p.session.id}/position`, { display_mode: 'all' }).catch(() => {});
-      renderPracticeRunner(container);
-    });
 
-    if (isOne) {
-      container.querySelector('#pr-prev-q').addEventListener('click', () => {
-        if (p.currentIndex > 0) {
-          p.currentIndex--;
-          global.CUET_API.patch(`/student/practice/${p.session.id}/position`, { current_index: p.currentIndex }).catch(() => {});
-          renderPracticeRunner(container);
-        }
-      });
-      container.querySelector('#pr-next-q').addEventListener('click', () => {
-        if (p.currentIndex < p.questions.length - 1) {
-          p.currentIndex++;
-          global.CUET_API.patch(`/student/practice/${p.session.id}/position`, { current_index: p.currentIndex }).catch(() => {});
-          renderPracticeRunner(container);
-        }
-      });
-    }
+    container.querySelector('#pr-prev-q').addEventListener('click', () => {
+      if (p.currentIndex > 0) {
+        p.currentIndex--;
+        global.CUET_API.patch(`/student/practice/${p.session.id}/position`, { current_index: p.currentIndex }).catch(() => {});
+        renderPracticeRunner(container);
+      }
+    });
+    container.querySelector('#pr-next-q').addEventListener('click', () => {
+      if (p.currentIndex < p.questions.length - 1) {
+        p.currentIndex++;
+        global.CUET_API.patch(`/student/practice/${p.session.id}/position`, { current_index: p.currentIndex }).catch(() => {});
+        renderPracticeRunner(container);
+      }
+    });
 
     container.querySelectorAll('[data-toggle-qn]').forEach((btn) => {
       btn.addEventListener('click', () => {

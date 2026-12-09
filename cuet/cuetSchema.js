@@ -278,7 +278,15 @@ async function applyCuetMigrations() {
     `CREATE INDEX IF NOT EXISTS idx_cuet_notif_stud_read ON cuet_notifications(student_id, is_read, created_at DESC);`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_cuet_notif_dedupe ON cuet_notifications(student_id, dedupe_key) WHERE dedupe_key IS NOT NULL;`,
     `CREATE INDEX IF NOT EXISTS idx_cuet_stud_logs_stud ON cuet_student_activity_logs(student_id, created_at DESC);`,
-    `CREATE INDEX IF NOT EXISTS idx_cuet_admin_logs_time ON cuet_admin_activity_logs(created_at DESC);`
+    `CREATE INDEX IF NOT EXISTS idx_cuet_admin_logs_time ON cuet_admin_activity_logs(created_at DESC);`,
+    `CREATE INDEX IF NOT EXISTS idx_cuet_stud_subj_subj ON cuet_student_subjects(subject_id, student_id);`,
+    `CREATE INDEX IF NOT EXISTS idx_cuet_pattempts_subj_corr ON cuet_practice_attempts(subject_id, is_correct);`,
+    `CREATE INDEX IF NOT EXISTS idx_cuet_pattempts_stud_time ON cuet_practice_attempts(student_id, answered_at DESC);`,
+    `CREATE INDEX IF NOT EXISTS idx_cuet_psess_stud_unit_upd ON cuet_practice_sessions(student_id, unit_id, status, updated_at DESC);`,
+    `CREATE INDEX IF NOT EXISTS idx_cuet_mock_attempts_stud_time ON cuet_mock_test_attempts(student_id, started_at DESC);`,
+    `CREATE INDEX IF NOT EXISTS idx_cuet_mock_attempts_status_subj ON cuet_mock_test_attempts(status, subject_id, accuracy);`,
+    `CREATE INDEX IF NOT EXISTS idx_cuet_mastery_stud_subj ON cuet_unit_mastery(student_id, subject_id, question_id);`,
+    `CREATE INDEX IF NOT EXISTS idx_cuet_questions_subj_unit_active ON cuet_questions(subject_id, unit_id) WHERE is_active = TRUE;`
   ];
 
   // Enable Row Level Security (PostgreSQL defense-in-depth alongside API role enforcement)

@@ -45,6 +45,32 @@
     } catch (e) {}
   }
 
+  // Marks matching cache entries stale (ts=0) without deleting cached payloads,
+  // so the next page switch renders instantly and refreshes silently in background.
+  function softInvalidateCache(prefixes) {
+    const list = Array.isArray(prefixes) ? prefixes : (prefixes ? [prefixes] : null);
+    const matches = (k) => !list || list.some((p) => k.startsWith(p));
+    for (const [k, entry] of swrMem.entries()) {
+      if (matches(k) && entry) {
+        swrMem.set(k, { data: entry.data, ts: 0 });
+      }
+    }
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const key = sessionStorage.key(i);
+        if (key && key.startsWith(SWR_PREFIX)) {
+          const path = key.slice(SWR_PREFIX.length);
+          if (matches(path)) {
+            const parsed = JSON.parse(sessionStorage.getItem(key) || 'null');
+            if (parsed && parsed.data !== undefined) {
+              sessionStorage.setItem(key, JSON.stringify({ data: parsed.data, ts: 0 }));
+            }
+          }
+        }
+      }
+    } catch (e) {}
+  }
+
   function getAuthHeaders(extraHeaders) {
     const headers = Object.assign({}, extraHeaders || {});
     const cuetToken = localStorage.getItem(CUET_TOKEN_KEY);
@@ -85,8 +111,28 @@
       err.data = data;
       throw err;
     }
-    if (opts.method !== 'GET' && !path.startsWith('/auth/logout') && !path.includes('/position') && !path.includes('/download-track')) {
-      invalidateCache();
+    if (opts.method !== 'GET') {
+      const skipInv =
+        path.startsWith('/auth/logout') ||
+        path.includes('/position') ||
+        path.includes('/download-track') ||
+        /\/mock-tests\/attempts\/\d+\/answers?$/.test(path);
+      if (!skipInv) {
+        if (path.startsWith('/admin/')) {
+          softInvalidateCache(['/admin/']);
+        } else if (path.startsWith('/student/')) {
+          softInvalidateCache([
+            '/student/dashboard',
+            '/student/progress-report',
+            '/student/mock-tests',
+            '/student/units/',
+            '/student/subjects/',
+            '/student/notifications'
+          ]);
+        } else {
+          softInvalidateCache();
+        }
+      }
     }
     return data;
   }
@@ -105,12 +151,23 @@
     return p;
   }
 
+  function prefetch(paths) {
+    if (!navigator.onLine) return;
+    const now = Date.now();
+    (paths || []).forEach((p) => {
+      const cached = readSwr(p);
+      if (!cached || now - (cached.ts || 0) > 25000) {
+        getCached(p).catch(() => {});
+      }
+    });
+  }
+
   /**
    * Stale-While-Revalidate helper for instant tab switches & reloads.
    * Renders cached entries synchronously when present and revalidates in background.
    */
   async function swrMany(paths, onRender, isStillActive, options) {
-    const opts = Object.assign({ freshTtlMs: 12000, backgroundTtlMs: 5000 }, options || {});
+    const opts = Object.assign({ freshTtlMs: 25000, backgroundTtlMs: 5000 }, options || {});
     const now = Date.now();
     const cachedEntries = paths.map((p) => readSwr(p));
     const allHit = cachedEntries.every((e) => e && e.data !== undefined);
@@ -177,7 +234,9 @@
     get: (path) => getCached(path),
     getFresh: (path) => request(path, { method: 'GET' }),
     swrMany,
+    prefetch,
     invalidateCache,
+    softInvalidateCache,
     post: (path, body) => request(path, { method: 'POST', body }),
     put: (path, body) => request(path, { method: 'PUT', body }),
     patch: (path, body) => request(path, { method: 'PATCH', body }),

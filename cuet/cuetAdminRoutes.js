@@ -50,7 +50,7 @@ function sanitizeCuetUser(row) {
 // =========================================================================
 router.get('/overview', async (req, res) => {
   try {
-    const [counts, recentActivities, studentPerformanceOverview, subjectPerformance] = await Promise.all([
+    const [counts, studentPerformanceOverview, subjectPerformance] = await Promise.all([
       db.get(`
         SELECT
           (SELECT COUNT(*)::int FROM cuet_users WHERE role = 'cuet_student') AS total_students,
@@ -61,16 +61,6 @@ router.get('/overview', async (req, res) => {
           (SELECT COUNT(*)::int FROM cuet_questions WHERE is_active = TRUE) AS total_questions,
           (SELECT COUNT(*)::int FROM cuet_mock_test_attempts WHERE status = 'completed') AS total_mock_tests_attended,
           (SELECT COUNT(*)::int FROM cuet_notes) AS total_notes
-      `),
-      db.all(`
-        SELECT l.id, l.student_id, l.student_name, l.username, l.activity_type,
-               l.subject_id, l.unit_id, l.details, l.created_at,
-               s.name AS subject_name, u.name AS unit_name
-        FROM cuet_student_activity_logs l
-        LEFT JOIN cuet_subjects s ON s.id = l.subject_id
-        LEFT JOIN cuet_units u ON u.id = l.unit_id
-        ORDER BY l.created_at DESC
-        LIMIT 15
       `),
       db.all(`
         SELECT st.id, st.full_name, st.username, st.student_id_number, st.status, st.last_active_at,
@@ -103,20 +93,40 @@ router.get('/overview', async (req, res) => {
       `),
       db.all(`
         SELECT s.id, s.name, s.sort_order, s.is_enabled,
-               (SELECT COUNT(*)::int FROM cuet_units u WHERE u.subject_id = s.id) AS units_count,
-               (SELECT COUNT(*)::int FROM cuet_questions q WHERE q.subject_id = s.id AND q.is_active = TRUE) AS questions_count,
-               (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.subject_id = s.id) AS practice_attempts,
-               (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.subject_id = s.id AND pa.is_correct = TRUE) AS practice_correct,
-               (SELECT COUNT(*)::int FROM cuet_mock_test_attempts mta WHERE mta.subject_id = s.id AND mta.status = 'completed') AS mock_attempts,
-               (SELECT COALESCE(ROUND(AVG(mta.accuracy), 1), 0) FROM cuet_mock_test_attempts mta WHERE mta.subject_id = s.id AND mta.status = 'completed') AS avg_mock_accuracy
+               COALESCE(uagg.units_count, 0)::int AS units_count,
+               COALESCE(qagg.questions_count, 0)::int AS questions_count,
+               COALESCE(pa.practice_attempts, 0)::int AS practice_attempts,
+               COALESCE(pa.practice_correct, 0)::int AS practice_correct,
+               COALESCE(ma.mock_attempts, 0)::int AS mock_attempts,
+               COALESCE(ma.avg_mock_accuracy, 0)::numeric(5,1) AS avg_mock_accuracy
         FROM cuet_subjects s
+        LEFT JOIN (
+          SELECT subject_id, COUNT(*)::int AS units_count FROM cuet_units GROUP BY subject_id
+        ) uagg ON uagg.subject_id = s.id
+        LEFT JOIN (
+          SELECT subject_id, COUNT(*)::int AS questions_count FROM cuet_questions WHERE is_active = TRUE GROUP BY subject_id
+        ) qagg ON qagg.subject_id = s.id
+        LEFT JOIN (
+          SELECT subject_id,
+                 COUNT(*)::int AS practice_attempts,
+                 COUNT(*) FILTER (WHERE is_correct = TRUE)::int AS practice_correct
+          FROM cuet_practice_attempts
+          GROUP BY subject_id
+        ) pa ON pa.subject_id = s.id
+        LEFT JOIN (
+          SELECT subject_id,
+                 COUNT(*)::int AS mock_attempts,
+                 ROUND(AVG(accuracy), 1) AS avg_mock_accuracy
+          FROM cuet_mock_test_attempts
+          WHERE status = 'completed'
+          GROUP BY subject_id
+        ) ma ON ma.subject_id = s.id
         ORDER BY s.sort_order ASC, s.id ASC
       `)
     ]);
 
     return res.json({
       stats: counts,
-      recentActivities,
       studentPerformanceOverview,
       subjectPerformance
     });
@@ -542,10 +552,13 @@ router.get('/subjects', async (req, res) => {
   try {
     const subjects = await db.all(`
       SELECT s.*,
-             (SELECT COUNT(*)::int FROM cuet_units u WHERE u.subject_id = s.id) AS units_count,
-             (SELECT COUNT(*)::int FROM cuet_questions q WHERE q.subject_id = s.id AND q.is_active = TRUE) AS questions_count,
-             (SELECT COUNT(*)::int FROM cuet_notes n WHERE n.subject_id = s.id) AS notes_count
+             COALESCE(uagg.units_count, 0)::int AS units_count,
+             COALESCE(qagg.questions_count, 0)::int AS questions_count,
+             COALESCE(nagg.notes_count, 0)::int AS notes_count
       FROM cuet_subjects s
+      LEFT JOIN (SELECT subject_id, COUNT(*)::int AS units_count FROM cuet_units GROUP BY subject_id) uagg ON uagg.subject_id = s.id
+      LEFT JOIN (SELECT subject_id, COUNT(*)::int AS questions_count FROM cuet_questions WHERE is_active = TRUE GROUP BY subject_id) qagg ON qagg.subject_id = s.id
+      LEFT JOIN (SELECT subject_id, COUNT(*)::int AS notes_count FROM cuet_notes GROUP BY subject_id) nagg ON nagg.subject_id = s.id
       ORDER BY s.sort_order ASC, s.id ASC
     `);
     return res.json({ subjects });
@@ -680,10 +693,12 @@ router.get('/units', async (req, res) => {
     }
     const units = await db.all(`
       SELECT u.*, s.name AS subject_name,
-             (SELECT COUNT(*)::int FROM cuet_questions q WHERE q.unit_id = u.id AND q.is_active = TRUE) AS questions_count,
-             (SELECT COUNT(*)::int FROM cuet_notes n WHERE n.unit_id = u.id) AS notes_count
+             COALESCE(qagg.questions_count, 0)::int AS questions_count,
+             COALESCE(nagg.notes_count, 0)::int AS notes_count
       FROM cuet_units u
       JOIN cuet_subjects s ON s.id = u.subject_id
+      LEFT JOIN (SELECT unit_id, COUNT(*)::int AS questions_count FROM cuet_questions WHERE is_active = TRUE GROUP BY unit_id) qagg ON qagg.unit_id = u.id
+      LEFT JOIN (SELECT unit_id, COUNT(*)::int AS notes_count FROM cuet_notes GROUP BY unit_id) nagg ON nagg.unit_id = u.id
       ${where}
       ORDER BY s.sort_order ASC, u.sort_order ASC, u.unit_number ASC, u.id ASC
     `, params);
@@ -1354,22 +1369,27 @@ router.post('/mcq-excel/import', async (req, res) => {
         }
       }
 
-      for (const q of analysis.validRows) {
+      // High-speed chunked UNNEST batch insert (hundreds of MCQs per single DB roundtrip)
+      const BATCH_SIZE = 500;
+      for (let i = 0; i < analysis.validRows.length; i += BATCH_SIZE) {
+        const chunk = analysis.validRows.slice(i, i + BATCH_SIZE);
         await client.query(
           `INSERT INTO cuet_questions
            (subject_id, unit_id, question_text, normalized_text, option_a, option_b, option_c, option_d, correct_option, quick_note, is_active)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, TRUE)`,
+           SELECT $1::int, uid, qtxt, ntxt, oa, ob, oc, od, corr, qnote, TRUE
+           FROM UNNEST($2::int[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[])
+             AS t(uid, qtxt, ntxt, oa, ob, oc, od, corr, qnote)`,
           [
             subjId,
-            q.unit_id,
-            q.question_text,
-            q.normalized_text,
-            q.option_a,
-            q.option_b,
-            q.option_c,
-            q.option_d,
-            q.correct_option,
-            q.quick_note
+            chunk.map((q) => q.unit_id),
+            chunk.map((q) => q.question_text),
+            chunk.map((q) => q.normalized_text),
+            chunk.map((q) => q.option_a),
+            chunk.map((q) => q.option_b),
+            chunk.map((q) => q.option_c),
+            chunk.map((q) => q.option_d),
+            chunk.map((q) => q.correct_option),
+            chunk.map((q) => q.quick_note || '')
           ]
         );
       }
@@ -1397,26 +1417,27 @@ router.post('/mcq-excel/import', async (req, res) => {
       );
     });
 
-    await logAdminActivity(req.cuetUser, {
-      actionType: 'excel_uploaded',
-      affectedRecord: `excel:${analysis.subject.name}/${file_name}`,
-      newValue: {
-        import_mode: cleanImportMode,
-        validation_mode: cleanValidationMode,
-        total_rows: analysis.totalRows,
-        imported: analysis.validCount,
-        failed: analysis.failedCount,
-        duplicates: analysis.duplicateCount
-      }
-    });
-
-    await notifyAssignedStudents({
-      subjectId: subjId,
-      type: 'mcq_added',
-      title: `${analysis.validCount} New MCQs Added to ${analysis.subject.name}`,
-      message: `${analysis.validCount} practice questions were imported for ${analysis.subject.name}.`,
-      linkTarget: { view: 'subject', subject_id: subjId }
-    });
+    void Promise.all([
+      logAdminActivity(req.cuetUser, {
+        actionType: 'excel_uploaded',
+        affectedRecord: `excel:${analysis.subject.name}/${file_name}`,
+        newValue: {
+          import_mode: cleanImportMode,
+          validation_mode: cleanValidationMode,
+          total_rows: analysis.totalRows,
+          imported: analysis.validCount,
+          failed: analysis.failedCount,
+          duplicates: analysis.duplicateCount
+        }
+      }),
+      notifyAssignedStudents({
+        subjectId: subjId,
+        type: 'mcq_added',
+        title: `${analysis.validCount} New MCQs Added to ${analysis.subject.name}`,
+        message: `${analysis.validCount} practice questions were imported for ${analysis.subject.name}.`,
+        linkTarget: { view: 'subject', subject_id: subjId }
+      })
+    ]).catch(() => {});
 
     return res.json({
       success: true,
@@ -1471,11 +1492,16 @@ router.get('/notes', async (req, res) => {
       SELECT n.id, n.subject_id, n.unit_id, n.title, n.note_type, n.pdf_filename, n.file_size,
              n.created_by_name, n.created_at, n.updated_at,
              s.name AS subject_name, u.name AS unit_name, u.unit_number,
-             (SELECT COALESCE(SUM(view_count), 0)::int FROM cuet_note_tracking t WHERE t.note_id = n.id) AS total_views,
-             (SELECT COALESCE(SUM(download_count), 0)::int FROM cuet_note_tracking t WHERE t.note_id = n.id) AS total_downloads
+             COALESCE(nt.total_views, 0)::int AS total_views,
+             COALESCE(nt.total_downloads, 0)::int AS total_downloads
       FROM cuet_notes n
       JOIN cuet_subjects s ON s.id = n.subject_id
       JOIN cuet_units u ON u.id = n.unit_id
+      LEFT JOIN (
+        SELECT note_id, SUM(view_count)::int AS total_views, SUM(download_count)::int AS total_downloads
+        FROM cuet_note_tracking
+        GROUP BY note_id
+      ) nt ON nt.note_id = n.id
       ${where}
       ORDER BY n.updated_at DESC, n.id DESC
     `, params);
@@ -1667,10 +1693,18 @@ router.get('/mock-tests', async (req, res) => {
   try {
     const tests = await db.all(`
       SELECT mt.*, s.name AS subject_name,
-             (SELECT COUNT(*)::int FROM cuet_questions q WHERE q.subject_id = mt.subject_id AND q.is_active = TRUE) AS available_questions,
-             (SELECT COUNT(*)::int FROM cuet_mock_test_attempts a WHERE a.mock_test_id = mt.id AND a.status = 'completed') AS attempts_count
+             COALESCE(qagg.available_questions, 0)::int AS available_questions,
+             COALESCE(aagg.attempts_count, 0)::int AS attempts_count
       FROM cuet_mock_tests mt
       JOIN cuet_subjects s ON s.id = mt.subject_id
+      LEFT JOIN (
+        SELECT subject_id, COUNT(*)::int AS available_questions
+        FROM cuet_questions WHERE is_active = TRUE GROUP BY subject_id
+      ) qagg ON qagg.subject_id = mt.subject_id
+      LEFT JOIN (
+        SELECT mock_test_id, COUNT(*)::int AS attempts_count
+        FROM cuet_mock_test_attempts WHERE status = 'completed' GROUP BY mock_test_id
+      ) aagg ON aagg.mock_test_id = mt.id
       ORDER BY mt.created_at DESC, mt.id DESC
     `);
     return res.json({ mockTests: tests });
@@ -1897,35 +1931,86 @@ async function buildAdminReportData(query) {
   const [students, subjectPerformance, unitPerformance, practiceHistory, mockHistory, recentActivities] = await Promise.all([
     db.all(`
       SELECT u.id, u.full_name, u.username, u.student_id_number, u.status, u.last_active_at,
-             (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.student_id = u.id) AS total_mcq_attempts,
-             (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.student_id = u.id AND pa.is_correct = TRUE) AS correct_mcq_attempts,
-             (SELECT COUNT(*)::int FROM cuet_mock_test_attempts mta WHERE mta.student_id = u.id AND mta.status = 'completed') AS total_mock_tests,
-             (SELECT COALESCE(ROUND(AVG(mta.accuracy), 1), 0) FROM cuet_mock_test_attempts mta WHERE mta.student_id = u.id AND mta.status = 'completed') AS avg_mock_accuracy,
-             (SELECT COUNT(*)::int FROM cuet_unit_mastery m WHERE m.student_id = u.id) AS mastered_questions
+             COALESCE(pa.total_mcq_attempts, 0)::int AS total_mcq_attempts,
+             COALESCE(pa.correct_mcq_attempts, 0)::int AS correct_mcq_attempts,
+             COALESCE(ma.total_mock_tests, 0)::int AS total_mock_tests,
+             COALESCE(ma.avg_mock_accuracy, 0)::numeric(5,1) AS avg_mock_accuracy,
+             COALESCE(um.mastered_questions, 0)::int AS mastered_questions
       FROM cuet_users u
+      LEFT JOIN (
+        SELECT student_id,
+               COUNT(*)::int AS total_mcq_attempts,
+               COUNT(*) FILTER (WHERE is_correct = TRUE)::int AS correct_mcq_attempts
+        FROM cuet_practice_attempts
+        GROUP BY student_id
+      ) pa ON pa.student_id = u.id
+      LEFT JOIN (
+        SELECT student_id,
+               COUNT(*)::int AS total_mock_tests,
+               ROUND(AVG(accuracy), 1) AS avg_mock_accuracy
+        FROM cuet_mock_test_attempts
+        WHERE status = 'completed'
+        GROUP BY student_id
+      ) ma ON ma.student_id = u.id
+      LEFT JOIN (
+        SELECT student_id, COUNT(*)::int AS mastered_questions
+        FROM cuet_unit_mastery
+        GROUP BY student_id
+      ) um ON um.student_id = u.id
       ${stWhere}
       ORDER BY u.full_name ASC
     `, stParams),
     db.all(`
       SELECT s.id, s.name, s.is_enabled,
-             (SELECT COUNT(*)::int FROM cuet_units u WHERE u.subject_id = s.id) AS total_units,
-             (SELECT COUNT(*)::int FROM cuet_questions q WHERE q.subject_id = s.id AND q.is_active = TRUE) AS total_questions,
-             (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.subject_id = s.id) AS attempts_count,
-             (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.subject_id = s.id AND pa.is_correct = TRUE) AS correct_count,
-             (SELECT COUNT(*)::int FROM cuet_mock_test_attempts mta WHERE mta.subject_id = s.id AND mta.status = 'completed') AS mock_attempts
+             COALESCE(uagg.total_units, 0)::int AS total_units,
+             COALESCE(qagg.total_questions, 0)::int AS total_questions,
+             COALESCE(pa.attempts_count, 0)::int AS attempts_count,
+             COALESCE(pa.correct_count, 0)::int AS correct_count,
+             COALESCE(ma.mock_attempts, 0)::int AS mock_attempts
       FROM cuet_subjects s
+      LEFT JOIN (SELECT subject_id, COUNT(*)::int AS total_units FROM cuet_units GROUP BY subject_id) uagg ON uagg.subject_id = s.id
+      LEFT JOIN (SELECT subject_id, COUNT(*)::int AS total_questions FROM cuet_questions WHERE is_active = TRUE GROUP BY subject_id) qagg ON qagg.subject_id = s.id
+      LEFT JOIN (
+        SELECT subject_id,
+               COUNT(*)::int AS attempts_count,
+               COUNT(*) FILTER (WHERE is_correct = TRUE)::int AS correct_count
+        FROM cuet_practice_attempts
+        GROUP BY subject_id
+      ) pa ON pa.subject_id = s.id
+      LEFT JOIN (
+        SELECT subject_id, COUNT(*)::int AS mock_attempts
+        FROM cuet_mock_test_attempts
+        WHERE status = 'completed'
+        GROUP BY subject_id
+      ) ma ON ma.subject_id = s.id
       ${subjectId ? `WHERE s.id = $1` : ''}
       ORDER BY s.sort_order ASC, s.id ASC
     `, subjectId ? [subjectId] : []),
     db.all(`
       SELECT u.id, u.subject_id, s.name AS subject_name, u.unit_number, u.name AS unit_name, u.is_enabled,
-             (SELECT COUNT(*)::int FROM cuet_questions q WHERE q.unit_id = u.id AND q.is_active = TRUE) AS total_questions,
-             (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.unit_id = u.id ${studentId ? `AND pa.student_id = $1` : ''}) AS attempts_count,
-             (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.unit_id = u.id AND pa.is_correct = TRUE ${studentId ? `AND pa.student_id = $1` : ''}) AS correct_count,
-             (SELECT COUNT(DISTINCT m.student_id)::int FROM cuet_unit_mastery m WHERE m.unit_id = u.id) AS students_practicing,
-             (SELECT COUNT(*)::int FROM cuet_unit_mastery m WHERE m.unit_id = u.id ${studentId ? `AND m.student_id = $1` : ''}) AS mastered_count
+             COALESCE(qagg.total_questions, 0)::int AS total_questions,
+             COALESCE(pa.attempts_count, 0)::int AS attempts_count,
+             COALESCE(pa.correct_count, 0)::int AS correct_count,
+             COALESCE(um.students_practicing, 0)::int AS students_practicing,
+             COALESCE(um.mastered_count, 0)::int AS mastered_count
       FROM cuet_units u
       JOIN cuet_subjects s ON s.id = u.subject_id
+      LEFT JOIN (SELECT unit_id, COUNT(*)::int AS total_questions FROM cuet_questions WHERE is_active = TRUE GROUP BY unit_id) qagg ON qagg.unit_id = u.id
+      LEFT JOIN (
+        SELECT unit_id,
+               COUNT(*)::int AS attempts_count,
+               COUNT(*) FILTER (WHERE is_correct = TRUE)::int AS correct_count
+        FROM cuet_practice_attempts
+        ${studentId ? `WHERE student_id = $1` : ''}
+        GROUP BY unit_id
+      ) pa ON pa.unit_id = u.id
+      LEFT JOIN (
+        SELECT unit_id,
+               COUNT(DISTINCT student_id)::int AS students_practicing,
+               COUNT(*) ${studentId ? `FILTER (WHERE student_id = $1)` : ''}::int AS mastered_count
+        FROM cuet_unit_mastery
+        GROUP BY unit_id
+      ) um ON um.unit_id = u.id
       WHERE 1=1
         ${subjectId ? `AND u.subject_id = ${subjectId}` : ''}
         ${unitId ? `AND u.id = ${unitId}` : ''}

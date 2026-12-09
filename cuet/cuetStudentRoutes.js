@@ -51,6 +51,7 @@ function getDailyQuote() {
 router.get('/dashboard', async (req, res) => {
   try {
     const student = req.cuetUser;
+    const prefetchedLastUnitId = student.last_visited_unit_id ? Number(student.last_visited_unit_id) : null;
     const [
       ,
       subjects,
@@ -62,15 +63,12 @@ router.get('/dashboard', async (req, res) => {
       recentMocks,
       notifications,
       unreadRow,
-      subjectMockStats
+      subjectMockStats,
+      prefetchedLastUnitAttempts
     ] = await Promise.all([
       ensureDailyRemindersForStudent(student.id, student.assign_all_subjects),
       db.all(
-        `SELECT s.id, s.name, s.slug, s.description, s.sort_order, s.is_enabled,
-                (SELECT COUNT(*)::int FROM cuet_units u WHERE u.subject_id = s.id) AS total_units,
-                (SELECT COUNT(*)::int FROM cuet_units u WHERE u.subject_id = s.id AND u.is_enabled = TRUE) AS enabled_units,
-                (SELECT COUNT(*)::int FROM cuet_questions q JOIN cuet_units u ON u.id = q.unit_id WHERE q.subject_id = s.id AND q.is_active = TRUE AND u.is_enabled = TRUE) AS total_questions,
-                (SELECT COUNT(*)::int FROM cuet_unit_mastery m JOIN cuet_questions q ON q.id = m.question_id WHERE m.student_id = $1 AND m.subject_id = s.id AND q.is_active = TRUE) AS mastered_questions
+        `SELECT s.id, s.name, s.slug, s.description, s.sort_order, s.is_enabled
          FROM cuet_subjects s
          WHERE ($2::boolean = TRUE OR EXISTS (
            SELECT 1 FROM cuet_student_subjects ss WHERE ss.student_id = $1 AND ss.subject_id = s.id
@@ -81,20 +79,40 @@ router.get('/dashboard', async (req, res) => {
       db.all(
         `SELECT u.id, u.subject_id, s.name AS subject_name, s.is_enabled AS subject_enabled,
                 u.unit_number, u.name, u.is_enabled,
-                COUNT(DISTINCT q.id)::int AS active_q,
-                COUNT(DISTINCT m.question_id)::int AS mastered_q,
-                (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.student_id = $1 AND pa.unit_id = u.id) AS attempts_count,
-                (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.student_id = $1 AND pa.unit_id = u.id AND pa.is_correct = TRUE) AS correct_attempts,
-                (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.student_id = $1 AND pa.unit_id = u.id AND pa.is_correct = FALSE) AS wrong_attempts,
-                (SELECT MAX(pa.answered_at) FROM cuet_practice_attempts pa WHERE pa.student_id = $1 AND pa.unit_id = u.id) AS last_practiced_at
+                COALESCE(qagg.active_q, 0)::int AS active_q,
+                COALESCE(magg.mastered_q, 0)::int AS mastered_q,
+                COALESCE(pa.attempts_count, 0)::int AS attempts_count,
+                COALESCE(pa.correct_attempts, 0)::int AS correct_attempts,
+                COALESCE(pa.wrong_attempts, 0)::int AS wrong_attempts,
+                pa.last_practiced_at
          FROM cuet_units u
          JOIN cuet_subjects s ON s.id = u.subject_id
-         LEFT JOIN cuet_questions q ON q.unit_id = u.id AND q.is_active = TRUE
-         LEFT JOIN cuet_unit_mastery m ON m.unit_id = u.id AND m.question_id = q.id AND m.student_id = $1
+         LEFT JOIN (
+           SELECT unit_id, COUNT(*)::int AS active_q
+           FROM cuet_questions
+           WHERE is_active = TRUE
+           GROUP BY unit_id
+         ) qagg ON qagg.unit_id = u.id
+         LEFT JOIN (
+           SELECT m.unit_id, COUNT(DISTINCT m.question_id)::int AS mastered_q
+           FROM cuet_unit_mastery m
+           JOIN cuet_questions q ON q.id = m.question_id AND q.is_active = TRUE
+           WHERE m.student_id = $1
+           GROUP BY m.unit_id
+         ) magg ON magg.unit_id = u.id
+         LEFT JOIN (
+           SELECT unit_id,
+                  COUNT(*)::int AS attempts_count,
+                  COUNT(*) FILTER (WHERE is_correct = TRUE)::int AS correct_attempts,
+                  COUNT(*) FILTER (WHERE is_correct = FALSE)::int AS wrong_attempts,
+                  MAX(answered_at) AS last_practiced_at
+           FROM cuet_practice_attempts
+           WHERE student_id = $1
+           GROUP BY unit_id
+         ) pa ON pa.unit_id = u.id
          WHERE ($2::boolean = TRUE OR EXISTS (
            SELECT 1 FROM cuet_student_subjects ss WHERE ss.student_id = $1 AND ss.subject_id = s.id
          ))
-         GROUP BY u.id, u.subject_id, s.name, s.is_enabled, s.sort_order, u.unit_number, u.name, u.is_enabled, u.sort_order
          ORDER BY s.sort_order ASC, u.sort_order ASC, u.unit_number ASC`,
         [student.id, student.assign_all_subjects]
       ),
@@ -114,8 +132,8 @@ router.get('/dashboard', async (req, res) => {
          WHERE student_id = $1 AND status = 'completed'`,
         [student.id]
       ),
-      student.last_visited_unit_id && student.last_visited_subject_id
-        ? assertStudentUnitAccess(student, student.last_visited_unit_id, true)
+      prefetchedLastUnitId && student.last_visited_subject_id
+        ? assertStudentUnitAccess(student, prefetchedLastUnitId, true)
         : Promise.resolve({ allowed: false }),
       db.all(
         `SELECT pa.id, pa.unit_id, pa.subject_id, pa.is_correct, pa.selected_option, pa.answered_at,
@@ -160,7 +178,24 @@ router.get('/dashboard', async (req, res) => {
          WHERE student_id = $1 AND status = 'completed'
          GROUP BY subject_id`,
         [student.id]
-      )
+      ),
+      prefetchedLastUnitId
+        ? db.all(
+            `SELECT pa.id, pa.selected_option, pa.is_correct, pa.answered_at,
+                    pa.question_snapshot->>'question_text' AS question_text,
+                    pa.question_snapshot->>'option_a' AS option_a,
+                    pa.question_snapshot->>'option_b' AS option_b,
+                    pa.question_snapshot->>'option_c' AS option_c,
+                    pa.question_snapshot->>'option_d' AS option_d,
+                    pa.question_snapshot->>'correct_option' AS correct_option,
+                    pa.question_snapshot->>'quick_note' AS quick_note
+             FROM cuet_practice_attempts pa
+             WHERE pa.student_id = $1 AND pa.unit_id = $2
+             ORDER BY pa.answered_at DESC
+             LIMIT 6`,
+            [student.id, prefetchedLastUnitId]
+          )
+        : Promise.resolve([])
     ]);
 
     const mockStatsBySubj = new Map((subjectMockStats || []).map((m) => [m.subject_id, m]));
@@ -181,17 +216,25 @@ router.get('/dashboard', async (req, res) => {
 
     const enrichedSubjects = subjects.map((sub) => {
       const subUnits = enrichedUnits.filter((u) => u.subject_id === sub.id);
+      const totalUnits = subUnits.length;
+      const enabledUnits = subUnits.filter((u) => u.is_enabled).length;
+      const totalQuestions = subUnits.reduce((sum, u) => sum + (u.is_enabled ? Number(u.active_q || 0) : 0), 0);
+      const masteredQuestions = subUnits.reduce((sum, u) => sum + Number(u.mastered_q || 0), 0);
       const completedUnits = subUnits.filter((u) => u.is_completed).length;
-      const pendingUnits = Math.max(0, sub.total_units - completedUnits);
-      const progressPct = sub.total_questions > 0
-        ? Math.min(100, Math.round((sub.mastered_questions / sub.total_questions) * 100))
-        : (completedUnits > 0 && sub.total_units > 0 ? Math.round((completedUnits / sub.total_units) * 100) : 0);
+      const pendingUnits = Math.max(0, totalUnits - completedUnits);
+      const progressPct = totalQuestions > 0
+        ? Math.min(100, Math.round((masteredQuestions / totalQuestions) * 100))
+        : (completedUnits > 0 && totalUnits > 0 ? Math.round((completedUnits / totalUnits) * 100) : 0);
       const pAttempts = subUnits.reduce((sum, u) => sum + Number(u.attempts_count || 0), 0);
       const pCorrect = subUnits.reduce((sum, u) => sum + Number(u.correct_attempts || 0), 0);
       const pWrong = subUnits.reduce((sum, u) => sum + Number(u.wrong_attempts || 0), 0);
       const mStat = mockStatsBySubj.get(sub.id);
       return {
         ...sub,
+        total_units: totalUnits,
+        enabled_units: enabledUnits,
+        total_questions: totalQuestions,
+        mastered_questions: masteredQuestions,
         completed_units: completedUnits,
         pending_units: pendingUnits,
         progress_percentage: progressPct,
@@ -221,21 +264,23 @@ router.get('/dashboard', async (req, res) => {
     if (lastUnitCandidateId) {
       const unitInfo = enrichedUnits.find((u) => u.id === lastUnitCandidateId && !u.locked);
       if (unitInfo) {
-        const lastUnitAttempts = await db.all(
-          `SELECT pa.id, pa.selected_option, pa.is_correct, pa.answered_at,
-                  pa.question_snapshot->>'question_text' AS question_text,
-                  pa.question_snapshot->>'option_a' AS option_a,
-                  pa.question_snapshot->>'option_b' AS option_b,
-                  pa.question_snapshot->>'option_c' AS option_c,
-                  pa.question_snapshot->>'option_d' AS option_d,
-                  pa.question_snapshot->>'correct_option' AS correct_option,
-                  pa.question_snapshot->>'quick_note' AS quick_note
-           FROM cuet_practice_attempts pa
-           WHERE pa.student_id = $1 AND pa.unit_id = $2
-           ORDER BY pa.answered_at DESC
-           LIMIT 6`,
-          [student.id, unitInfo.id]
-        );
+        const lastUnitAttempts = prefetchedLastUnitId === unitInfo.id
+          ? prefetchedLastUnitAttempts
+          : await db.all(
+              `SELECT pa.id, pa.selected_option, pa.is_correct, pa.answered_at,
+                      pa.question_snapshot->>'question_text' AS question_text,
+                      pa.question_snapshot->>'option_a' AS option_a,
+                      pa.question_snapshot->>'option_b' AS option_b,
+                      pa.question_snapshot->>'option_c' AS option_c,
+                      pa.question_snapshot->>'option_d' AS option_d,
+                      pa.question_snapshot->>'correct_option' AS correct_option,
+                      pa.question_snapshot->>'quick_note' AS quick_note
+               FROM cuet_practice_attempts pa
+               WHERE pa.student_id = $1 AND pa.unit_id = $2
+               ORDER BY pa.answered_at DESC
+               LIMIT 6`,
+              [student.id, unitInfo.id]
+            );
         lastAttendedUnitReview = {
           subject_id: unitInfo.subject_id,
           subject_name: unitInfo.subject_name,
@@ -311,11 +356,11 @@ router.get('/subjects/:id', async (req, res) => {
     if (!access.allowed) return res.status(access.status).json({ error: access.error });
 
     if (access.subject.is_enabled) {
-      await db.run(
+      db.run(
         `UPDATE cuet_users SET last_visited_subject_id = $1 WHERE id = $2`,
         [subjectId, student.id]
-      );
-      await logStudentActivity({
+      ).catch(() => {});
+      void logStudentActivity({
         studentId: student.id,
         studentName: student.full_name,
         username: student.username,
@@ -327,17 +372,40 @@ router.get('/subjects/:id', async (req, res) => {
 
     const units = await db.all(
       `SELECT u.id, u.subject_id, u.unit_number, u.name, u.description, u.sort_order, u.is_enabled,
-              COUNT(DISTINCT q.id)::int AS total_questions,
-              COUNT(DISTINCT m.question_id)::int AS mastered_questions,
-              (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.student_id = $1 AND pa.unit_id = u.id) AS total_attempts,
-              (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.student_id = $1 AND pa.unit_id = u.id AND pa.is_correct = TRUE) AS correct_attempts,
-              (SELECT COUNT(*)::int FROM cuet_notes n WHERE n.unit_id = u.id) AS notes_count,
-              (SELECT ps.id FROM cuet_practice_sessions ps WHERE ps.student_id = $1 AND ps.unit_id = u.id AND ps.status = 'in_progress' ORDER BY ps.updated_at DESC LIMIT 1) AS active_session_id
+              COALESCE(qagg.total_questions, 0)::int AS total_questions,
+              COALESCE(magg.mastered_questions, 0)::int AS mastered_questions,
+              COALESCE(pa.total_attempts, 0)::int AS total_attempts,
+              COALESCE(pa.correct_attempts, 0)::int AS correct_attempts,
+              COALESCE(nagg.notes_count, 0)::int AS notes_count,
+              psagg.active_session_id
        FROM cuet_units u
-       LEFT JOIN cuet_questions q ON q.unit_id = u.id AND q.is_active = TRUE
-       LEFT JOIN cuet_unit_mastery m ON m.unit_id = u.id AND m.question_id = q.id AND m.student_id = $1
+       LEFT JOIN (
+         SELECT unit_id, COUNT(*)::int AS total_questions
+         FROM cuet_questions WHERE is_active = TRUE GROUP BY unit_id
+       ) qagg ON qagg.unit_id = u.id
+       LEFT JOIN (
+         SELECT m.unit_id, COUNT(DISTINCT m.question_id)::int AS mastered_questions
+         FROM cuet_unit_mastery m
+         JOIN cuet_questions q ON q.id = m.question_id AND q.is_active = TRUE
+         WHERE m.student_id = $1
+         GROUP BY m.unit_id
+       ) magg ON magg.unit_id = u.id
+       LEFT JOIN (
+         SELECT unit_id,
+                COUNT(*)::int AS total_attempts,
+                COUNT(*) FILTER (WHERE is_correct = TRUE)::int AS correct_attempts
+         FROM cuet_practice_attempts WHERE student_id = $1 GROUP BY unit_id
+       ) pa ON pa.unit_id = u.id
+       LEFT JOIN (
+         SELECT unit_id, COUNT(*)::int AS notes_count FROM cuet_notes GROUP BY unit_id
+       ) nagg ON nagg.unit_id = u.id
+       LEFT JOIN LATERAL (
+         SELECT ps.id AS active_session_id
+         FROM cuet_practice_sessions ps
+         WHERE ps.student_id = $1 AND ps.unit_id = u.id AND ps.status = 'in_progress'
+         ORDER BY ps.updated_at DESC LIMIT 1
+       ) psagg ON TRUE
        WHERE u.subject_id = $2
-       GROUP BY u.id
        ORDER BY u.sort_order ASC, u.unit_number ASC, u.id ASC`,
       [student.id, subjectId]
     );
@@ -401,11 +469,11 @@ router.get('/units/:unitId/practice/status', async (req, res) => {
     const access = await assertStudentUnitAccess(student, unitId, true);
     if (!access.allowed) return res.status(access.status).json({ error: access.error });
 
-    await db.run(
+    db.run(
       `UPDATE cuet_users SET last_visited_subject_id = $1, last_visited_unit_id = $2 WHERE id = $3`,
       [access.subject.id, unitId, student.id]
-    );
-    await logStudentActivity({
+    ).catch(() => {});
+    void logStudentActivity({
       studentId: student.id,
       studentName: student.full_name,
       username: student.username,
@@ -415,22 +483,24 @@ router.get('/units/:unitId/practice/status', async (req, res) => {
       details: { unit_name: access.unit.name }
     });
 
-    const summary = await getUnitPracticeSummary(student.id, unitId);
-    const activeSession = await db.get(
-      `SELECT id, current_index, display_mode, total_questions, correct_count, wrong_count, started_at, updated_at
-       FROM cuet_practice_sessions
-       WHERE student_id = $1 AND unit_id = $2 AND status = 'in_progress'
-       ORDER BY updated_at DESC LIMIT 1`,
-      [student.id, unitId]
-    );
-    const history = await db.all(
-      `SELECT id, total_questions, correct_count, wrong_count, status, started_at, completed_at
-       FROM cuet_practice_sessions
-       WHERE student_id = $1 AND unit_id = $2
-       ORDER BY started_at DESC
-       LIMIT 15`,
-      [student.id, unitId]
-    );
+    const [summary, activeSession, history] = await Promise.all([
+      getUnitPracticeSummary(student.id, unitId),
+      db.get(
+        `SELECT id, current_index, display_mode, total_questions, correct_count, wrong_count, started_at, updated_at
+         FROM cuet_practice_sessions
+         WHERE student_id = $1 AND unit_id = $2 AND status = 'in_progress'
+         ORDER BY updated_at DESC LIMIT 1`,
+        [student.id, unitId]
+      ),
+      db.all(
+        `SELECT id, total_questions, correct_count, wrong_count, status, started_at, completed_at
+         FROM cuet_practice_sessions
+         WHERE student_id = $1 AND unit_id = $2
+         ORDER BY started_at DESC
+         LIMIT 15`,
+        [student.id, unitId]
+      )
+    ]);
 
     return res.json({
       subject: access.subject,
@@ -485,31 +555,36 @@ router.post('/units/:unitId/practice/start', async (req, res) => {
     }
 
     const qIds = Array.isArray(session.question_ids_order) ? session.question_ids_order : [];
-    const attempts = await db.all(
-      `SELECT question_id, selected_option, is_correct, question_snapshot, answered_at
-       FROM cuet_practice_attempts
-       WHERE session_id = $1`,
-      [session.id]
-    );
+    const [attempts, dbQuestions, summary] = await Promise.all([
+      db.all(
+        `SELECT question_id, selected_option, is_correct, question_snapshot, answered_at
+         FROM cuet_practice_attempts
+         WHERE session_id = $1`,
+        [session.id]
+      ),
+      qIds.length
+        ? db.all(
+            `SELECT id, question_text, option_a, option_b, option_c, option_d, correct_option, quick_note
+             FROM cuet_questions WHERE id = ANY($1::int[])`,
+            [qIds]
+          )
+        : Promise.resolve([]),
+      getUnitPracticeSummary(student.id, unitId)
+    ]);
     const attemptByQid = new Map(attempts.map((a) => [a.question_id, a]));
-
-    const dbQuestions = qIds.length
-      ? await db.all(
-          `SELECT id, question_text, option_a, option_b, option_c, option_d, correct_option, quick_note
-           FROM cuet_questions WHERE id = ANY($1::int[])`,
-          [qIds]
-        )
-      : [];
     const qMap = new Map(dbQuestions.map((q) => [q.id, q]));
 
-    // Build ordered question list; strictly HIDE correct_option and quick_note until answered
+    // Practice Mode payload includes correct_option & quick_note in memory so UI can evaluate instantly;
+    // frontend strictly hides correct_option & quick_note until answered === true.
     const orderedQuestions = qIds.map((qid) => {
       const prevAttempt = attemptByQid.get(qid);
       const q = qMap.get(qid) || (prevAttempt && prevAttempt.question_snapshot);
       if (!q) return null;
 
+      const qNote = ((prevAttempt && prevAttempt.question_snapshot?.quick_note) || q.quick_note || '').trim();
+      const corrOpt = (prevAttempt && prevAttempt.question_snapshot?.correct_option) || q.correct_option;
+
       if (prevAttempt) {
-        const qNote = (prevAttempt.question_snapshot?.quick_note || q.quick_note || '').trim();
         return {
           id: qid,
           question_text: q.question_text,
@@ -521,7 +596,7 @@ router.post('/units/:unitId/practice/start', async (req, res) => {
           locked: true,
           selected_option: prevAttempt.selected_option,
           is_correct: prevAttempt.is_correct,
-          correct_option: prevAttempt.question_snapshot?.correct_option || q.correct_option,
+          correct_option: corrOpt,
           quick_note: qNote,
           auto_show_quick_note: !prevAttempt.is_correct && Boolean(qNote)
         };
@@ -533,12 +608,12 @@ router.post('/units/:unitId/practice/start', async (req, res) => {
         option_b: q.option_b,
         option_c: q.option_c,
         option_d: q.option_d,
+        correct_option: corrOpt,
+        quick_note: qNote,
         answered: false,
         locked: false
       };
     }).filter(Boolean);
-
-    const summary = await getUnitPracticeSummary(student.id, unitId);
 
     return res.json({
       subject: access.subject,
@@ -572,47 +647,50 @@ router.post('/practice/:sessionId/answer', async (req, res) => {
       return res.status(400).json({ error: 'Valid session ID, question ID, and option (A-D) are required.' });
     }
 
-    const session = await db.get(
-      `SELECT * FROM cuet_practice_sessions WHERE id = $1 AND student_id = $2`,
-      [sessionId, student.id]
+    // Combined 1-query lookup: session + unit/subject enabled & assignment + question + duplicate check
+    const ctxRow = await db.get(
+      `SELECT ps.id AS session_id, ps.subject_id, ps.unit_id, ps.total_questions,
+              u.is_enabled AS unit_enabled, s.is_enabled AS subject_enabled,
+              ${student.assign_all_subjects
+                ? 'TRUE'
+                : 'EXISTS (SELECT 1 FROM cuet_student_subjects ss WHERE ss.student_id = $2 AND ss.subject_id = s.id)'} AS is_assigned,
+              q.id AS q_id, q.question_text, q.option_a, q.option_b, q.option_c, q.option_d, q.correct_option, q.quick_note,
+              (SELECT pa.id FROM cuet_practice_attempts pa WHERE pa.session_id = ps.id AND pa.question_id = $3 LIMIT 1) AS existing_attempt_id
+       FROM cuet_practice_sessions ps
+       JOIN cuet_units u ON u.id = ps.unit_id
+       JOIN cuet_subjects s ON s.id = ps.subject_id
+       LEFT JOIN cuet_questions q ON q.id = $3 AND q.unit_id = ps.unit_id
+       WHERE ps.id = $1 AND ps.student_id = $2`,
+      [sessionId, student.id, qId]
     );
-    if (!session) return res.status(404).json({ error: 'Practice session not found.' });
 
-    const access = await assertStudentUnitAccess(student, session.unit_id, true);
-    if (!access.allowed) return res.status(access.status).json({ error: access.error });
-
-    const already = await db.get(
-      `SELECT id FROM cuet_practice_attempts WHERE session_id = $1 AND question_id = $2`,
-      [sessionId, qId]
-    );
-    if (already) {
+    if (!ctxRow) return res.status(404).json({ error: 'Practice session not found.' });
+    if (!ctxRow.is_assigned) return res.status(403).json({ error: 'You are not assigned to this subject.' });
+    if (!ctxRow.subject_enabled) return res.status(403).json({ error: 'This subject is currently locked by the administrator.' });
+    if (!ctxRow.unit_enabled) return res.status(403).json({ error: 'This unit is currently locked by the administrator.' });
+    if (ctxRow.existing_attempt_id) {
       return res.status(409).json({ error: 'Answer is already submitted and locked for this question.' });
     }
+    if (!ctxRow.q_id) return res.status(404).json({ error: 'Question not found in this unit.' });
 
-    const question = await db.get(
-      `SELECT * FROM cuet_questions WHERE id = $1 AND unit_id = $2`,
-      [qId, session.unit_id]
-    );
-    if (!question) return res.status(404).json({ error: 'Question not found in this unit.' });
-
-    const isCorrect = sel === question.correct_option;
+    const isCorrect = sel === ctxRow.correct_option;
     const snapshot = {
-      id: question.id,
-      question_text: question.question_text,
-      option_a: question.option_a,
-      option_b: question.option_b,
-      option_c: question.option_c,
-      option_d: question.option_d,
-      correct_option: question.correct_option,
-      quick_note: question.quick_note || ''
+      id: ctxRow.q_id,
+      question_text: ctxRow.question_text,
+      option_a: ctxRow.option_a,
+      option_b: ctxRow.option_b,
+      option_c: ctxRow.option_c,
+      option_d: ctxRow.option_d,
+      correct_option: ctxRow.correct_option,
+      quick_note: ctxRow.quick_note || ''
     };
 
-    const updatedSession = await db.transaction(async (client) => {
+    const { updatedSession, masteredCount, activeQCount } = await db.transaction(async (client) => {
       await client.query(
         `INSERT INTO cuet_practice_attempts
          (session_id, student_id, subject_id, unit_id, question_id, question_snapshot, selected_option, is_correct)
          VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)`,
-        [sessionId, student.id, session.subject_id, session.unit_id, qId, JSON.stringify(snapshot), sel, isCorrect]
+        [sessionId, student.id, ctxRow.subject_id, ctxRow.unit_id, qId, JSON.stringify(snapshot), sel, isCorrect]
       );
 
       if (isCorrect) {
@@ -620,63 +698,70 @@ router.post('/practice/:sessionId/answer', async (req, res) => {
           `INSERT INTO cuet_unit_mastery (student_id, subject_id, unit_id, question_id)
            VALUES ($1, $2, $3, $4)
            ON CONFLICT (student_id, unit_id, question_id) DO NOTHING`,
-          [student.id, session.subject_id, session.unit_id, qId]
+          [student.id, ctxRow.subject_id, ctxRow.unit_id, qId]
         );
       }
 
-      const answeredCountRow = (await client.query(
+      const countsRow = (await client.query(
         `SELECT COUNT(*)::int AS cnt,
                 COUNT(*) FILTER (WHERE is_correct = TRUE)::int AS c_cnt,
-                COUNT(*) FILTER (WHERE is_correct = FALSE)::int AS w_cnt
+                COUNT(*) FILTER (WHERE is_correct = FALSE)::int AS w_cnt,
+                (SELECT COUNT(DISTINCT m.question_id)::int
+                 FROM cuet_unit_mastery m JOIN cuet_questions q ON q.id = m.question_id AND q.is_active = TRUE
+                 WHERE m.student_id = $2 AND m.unit_id = $3) AS mastered_cnt,
+                (SELECT COUNT(*)::int FROM cuet_questions WHERE unit_id = $3 AND is_active = TRUE) AS active_q_cnt
          FROM cuet_practice_attempts WHERE session_id = $1`,
-        [sessionId]
+        [sessionId, student.id, ctxRow.unit_id]
       )).rows[0];
 
-      const isSessDone = answeredCountRow.cnt >= session.total_questions;
-      const nextIdx = Math.max(0, Math.min(session.total_questions - 1, parseInt(current_index, 10) || 0));
+      const isSessDone = countsRow.cnt >= ctxRow.total_questions;
+      const nextIdx = Math.max(0, Math.min(ctxRow.total_questions - 1, parseInt(current_index, 10) || 0));
       const nextStatus = isSessDone ? 'completed' : 'in_progress';
       const completedAt = isSessDone ? new Date() : null;
 
-      return (await client.query(
+      const upd = (await client.query(
         `UPDATE cuet_practice_sessions
          SET correct_count = $1, wrong_count = $2, current_index = $3,
              status = $4, completed_at = $5,
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $6
-         RETURNING *`,
-        [answeredCountRow.c_cnt, answeredCountRow.w_cnt, nextIdx, nextStatus, completedAt, sessionId]
+         RETURNING id, status, correct_count, wrong_count, current_index`,
+        [countsRow.c_cnt, countsRow.w_cnt, nextIdx, nextStatus, completedAt, sessionId]
       )).rows[0];
+
+      return {
+        updatedSession: upd,
+        masteredCount: countsRow.mastered_cnt || 0,
+        activeQCount: countsRow.active_q_cnt || ctxRow.total_questions
+      };
     });
 
-    await logStudentActivity({
+    void logStudentActivity({
       studentId: student.id,
       studentName: student.full_name,
       username: student.username,
       activityType: 'mcq_practice_attempt',
-      subjectId: session.subject_id,
-      unitId: session.unit_id,
+      subjectId: ctxRow.subject_id,
+      unitId: ctxRow.unit_id,
       details: { question_id: qId, is_correct: isCorrect }
     });
 
-    const summary = await getUnitPracticeSummary(student.id, session.unit_id);
-    const qNote = (question.quick_note || '').trim();
-
+    const qNote = (ctxRow.quick_note || '').trim();
     return res.json({
       question_id: qId,
       selected_option: sel,
       is_correct: isCorrect,
       locked: true,
-      correct_option: question.correct_option,
+      correct_option: ctxRow.correct_option,
       quick_note: qNote,
       auto_show_quick_note: !isCorrect && Boolean(qNote),
-      session: {
-        id: updatedSession.id,
-        status: updatedSession.status,
-        correct_count: updatedSession.correct_count,
-        wrong_count: updatedSession.wrong_count,
-        current_index: updatedSession.current_index
-      },
-      summary
+      session: updatedSession,
+      summary: {
+        total_questions: activeQCount,
+        mastered_questions: masteredCount,
+        not_yet_mastered: Math.max(0, activeQCount - masteredCount),
+        is_completed: activeQCount > 0 && masteredCount >= activeQCount
+      }
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -974,18 +1059,19 @@ router.post('/mock-tests/:id/start', async (req, res) => {
     if (!test || !test.is_available) {
       return res.status(404).json({ error: 'Mock test is not available.' });
     }
-    const access = await assertStudentSubjectAccess(student, test.subject_id, true);
+    const [access, poolQuestions] = await Promise.all([
+      assertStudentSubjectAccess(student, test.subject_id, true),
+      db.all(
+        `SELECT q.id, q.unit_id, u.name AS unit_name, q.question_text,
+                q.option_a, q.option_b, q.option_c, q.option_d, q.correct_option, q.quick_note
+         FROM cuet_questions q
+         JOIN cuet_units u ON u.id = q.unit_id
+         WHERE q.subject_id = $1 AND q.is_active = TRUE AND u.is_enabled = TRUE
+         ORDER BY u.sort_order ASC, q.id ASC`,
+        [test.subject_id]
+      )
+    ]);
     if (!access.allowed) return res.status(access.status).json({ error: access.error });
-
-    const poolQuestions = await db.all(
-      `SELECT q.id, q.unit_id, u.name AS unit_name, q.question_text,
-              q.option_a, q.option_b, q.option_c, q.option_d, q.correct_option, q.quick_note
-       FROM cuet_questions q
-       JOIN cuet_units u ON u.id = q.unit_id
-       WHERE q.subject_id = $1 AND q.is_active = TRUE AND u.is_enabled = TRUE
-       ORDER BY u.sort_order ASC, q.id ASC`,
-      [test.subject_id]
-    );
 
     if (!poolQuestions.length) {
       return res.status(400).json({ error: 'No active questions are available in unlocked units for this subject.' });
@@ -1054,7 +1140,7 @@ router.post('/mock-tests/:id/start', async (req, res) => {
       ]
     );
 
-    await logStudentActivity({
+    void logStudentActivity({
       studentId: student.id,
       studentName: student.full_name,
       username: student.username,
@@ -1096,8 +1182,10 @@ router.post('/mock-tests/attempts/:attemptId/answer', async (req, res) => {
       return res.status(400).json({ error: 'Valid attempt ID, question ID, and option (or null to clear) required.' });
     }
 
+    // Slim metadata lookup (never select heavy questions_payload JSONB on answer ticks)
     const attempt = await db.get(
-      `SELECT * FROM cuet_mock_test_attempts WHERE id = $1 AND student_id = $2`,
+      `SELECT id, status, is_timed, time_limit_minutes, started_at
+       FROM cuet_mock_test_attempts WHERE id = $1 AND student_id = $2`,
       [attemptId, student.id]
     );
     if (!attempt) return res.status(404).json({ error: 'Mock test attempt not found.' });
@@ -1105,7 +1193,6 @@ router.post('/mock-tests/attempts/:attemptId/answer', async (req, res) => {
       return res.status(409).json({ error: 'This mock test has already been submitted.' });
     }
 
-    // Prevent modifications after timeout (with 5s network grace)
     if (attempt.is_timed && attempt.time_limit_minutes > 0) {
       const deadlineMs = new Date(attempt.started_at).getTime() + attempt.time_limit_minutes * 60000 + 5000;
       if (Date.now() > deadlineMs) {
@@ -1116,15 +1203,75 @@ router.post('/mock-tests/attempts/:attemptId/answer', async (req, res) => {
       }
     }
 
-    const answersMap = { ...(attempt.answers_map || {}) };
-    if (sel === null) delete answersMap[qId];
-    else answersMap[qId] = sel;
+    // Atomic JSONB patch eliminates read-modify-write lost-update races on rapid clicks
+    if (sel === null) {
+      await db.run(
+        `UPDATE cuet_mock_test_attempts SET answers_map = COALESCE(answers_map, '{}'::jsonb) - $1::text WHERE id = $2`,
+        [qId, attemptId]
+      );
+    } else {
+      await db.run(
+        `UPDATE cuet_mock_test_attempts SET answers_map = COALESCE(answers_map, '{}'::jsonb) || jsonb_build_object($1::text, $2::text) WHERE id = $3`,
+        [qId, sel, attemptId]
+      );
+    }
+    return res.json({ saved: true });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
 
-    await db.run(
-      `UPDATE cuet_mock_test_attempts SET answers_map = $1::jsonb WHERE id = $2`,
-      [JSON.stringify(answersMap), attemptId]
+// High-speed batched answer sync for Mock Tests (saves multiple clicks in 1 atomic DB update)
+router.post('/mock-tests/attempts/:attemptId/answers', async (req, res) => {
+  try {
+    const student = req.cuetUser;
+    const attemptId = toInt(req.params.attemptId);
+    const { set = {}, clear = [] } = req.body || {};
+    if (!attemptId) return res.status(400).json({ error: 'Valid attempt ID is required.' });
+
+    const attempt = await db.get(
+      `SELECT id, status, is_timed, time_limit_minutes, started_at
+       FROM cuet_mock_test_attempts WHERE id = $1 AND student_id = $2`,
+      [attemptId, student.id]
     );
-    return res.json({ saved: true, answers_map: answersMap });
+    if (!attempt) return res.status(404).json({ error: 'Mock test attempt not found.' });
+    if (attempt.status !== 'in_progress') {
+      return res.status(409).json({ error: 'This mock test has already been submitted.' });
+    }
+
+    if (attempt.is_timed && attempt.time_limit_minutes > 0) {
+      const deadlineMs = new Date(attempt.started_at).getTime() + attempt.time_limit_minutes * 60000 + 5000;
+      if (Date.now() > deadlineMs) {
+        return res.status(409).json({
+          error: 'Time limit has expired. Additional answer changes are locked. Please submit the test.',
+          timed_out: true
+        });
+      }
+    }
+
+    const cleanSet = {};
+    if (set && typeof set === 'object') {
+      for (const [k, v] of Object.entries(set)) {
+        const opt = v ? String(v).trim().toUpperCase() : '';
+        if (k && ['A', 'B', 'C', 'D'].includes(opt)) {
+          cleanSet[String(k)] = opt;
+        }
+      }
+    }
+    const cleanClear = Array.isArray(clear)
+      ? clear.map((k) => String(k)).filter(Boolean)
+      : [];
+
+    if (Object.keys(cleanSet).length > 0 || cleanClear.length > 0) {
+      await db.run(
+        `UPDATE cuet_mock_test_attempts
+         SET answers_map = (COALESCE(answers_map, '{}'::jsonb) - $1::text[]) || $2::jsonb
+         WHERE id = $3`,
+        [cleanClear, JSON.stringify(cleanSet), attemptId]
+      );
+    }
+
+    return res.json({ saved: true });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
@@ -1217,13 +1364,14 @@ router.post('/mock-tests/attempts/:attemptId/submit', async (req, res) => {
       if (!row) return null;
       if (row.status === 'completed') return row;
 
-      // Merge any final answers only if within timeout
+      // Use client's authoritative answers_map if within timeout (honors cleared choices too)
       let finalAnswers = { ...(row.answers_map || {}) };
       const deadlineMs = row.is_timed && row.time_limit_minutes > 0
         ? new Date(row.started_at).getTime() + row.time_limit_minutes * 60000 + 8000
         : Infinity;
 
       if (answers_map && typeof answers_map === 'object' && Date.now() <= deadlineMs) {
+        finalAnswers = {};
         for (const [k, v] of Object.entries(answers_map)) {
           if (v && ['A', 'B', 'C', 'D'].includes(String(v).toUpperCase())) {
             finalAnswers[String(k)] = String(v).toUpperCase();
@@ -1275,7 +1423,7 @@ router.post('/mock-tests/attempts/:attemptId/submit', async (req, res) => {
 
     if (!completedAttempt) return res.status(404).json({ error: 'Mock test attempt not found.' });
 
-    await logStudentActivity({
+    void logStudentActivity({
       studentId: student.id,
       studentName: student.full_name,
       username: student.username,
@@ -1334,18 +1482,32 @@ router.get('/progress-report', async (req, res) => {
       ),
       db.all(
         `SELECT u.id, u.subject_id, s.name AS subject_name, u.unit_number, u.name AS unit_name, u.is_enabled,
-                COUNT(DISTINCT q.id)::int AS total_questions,
-                COUNT(DISTINCT m.question_id)::int AS mastered_questions,
-                (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.student_id = $1 AND pa.unit_id = u.id) AS attempts,
-                (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.student_id = $1 AND pa.unit_id = u.id AND pa.is_correct = TRUE) AS correct_attempts
+                COALESCE(qagg.total_questions, 0)::int AS total_questions,
+                COALESCE(magg.mastered_questions, 0)::int AS mastered_questions,
+                COALESCE(pa.attempts, 0)::int AS attempts,
+                COALESCE(pa.correct_attempts, 0)::int AS correct_attempts
          FROM cuet_units u
          JOIN cuet_subjects s ON s.id = u.subject_id
-         LEFT JOIN cuet_questions q ON q.unit_id = u.id AND q.is_active = TRUE
-         LEFT JOIN cuet_unit_mastery m ON m.unit_id = u.id AND m.question_id = q.id AND m.student_id = $1
+         LEFT JOIN (
+           SELECT unit_id, COUNT(*)::int AS total_questions
+           FROM cuet_questions WHERE is_active = TRUE GROUP BY unit_id
+         ) qagg ON qagg.unit_id = u.id
+         LEFT JOIN (
+           SELECT m.unit_id, COUNT(DISTINCT m.question_id)::int AS mastered_questions
+           FROM cuet_unit_mastery m
+           JOIN cuet_questions q ON q.id = m.question_id AND q.is_active = TRUE
+           WHERE m.student_id = $1
+           GROUP BY m.unit_id
+         ) magg ON magg.unit_id = u.id
+         LEFT JOIN (
+           SELECT unit_id,
+                  COUNT(*)::int AS attempts,
+                  COUNT(*) FILTER (WHERE is_correct = TRUE)::int AS correct_attempts
+           FROM cuet_practice_attempts WHERE student_id = $1 GROUP BY unit_id
+         ) pa ON pa.unit_id = u.id
          WHERE ($2::boolean = TRUE OR EXISTS (
            SELECT 1 FROM cuet_student_subjects ss WHERE ss.student_id = $1 AND ss.subject_id = s.id
          ))
-         GROUP BY u.id, s.name, s.sort_order
          ORDER BY s.sort_order ASC, u.sort_order ASC, u.unit_number ASC`,
         [student.id, student.assign_all_subjects]
       ),

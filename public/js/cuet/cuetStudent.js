@@ -18,9 +18,19 @@
   }
 
   function cleanupMockTimer() {
-    if (state.mock && state.mock.timerInterval) {
-      clearInterval(state.mock.timerInterval);
-      state.mock.timerInterval = null;
+    if (state.mock) {
+      if (state.mock.timerInterval) {
+        clearInterval(state.mock.timerInterval);
+        state.mock.timerInterval = null;
+      }
+      if (state.mock.syncTimer) {
+        clearTimeout(state.mock.syncTimer);
+        state.mock.syncTimer = null;
+      }
+      if (state.mock.visHandler) {
+        document.removeEventListener('visibilitychange', state.mock.visHandler);
+        state.mock.visHandler = null;
+      }
     }
   }
 
@@ -284,6 +294,13 @@
           global.CUET_APP.navigate('subject', { subject_id: state.currentSubjectId });
         });
       });
+
+      // Quietly warm Mock Tests & Study Notes cache when browser is idle so tab switches are instant
+      if (navigator.onLine && global.CUET_API.prefetch) {
+        const warm = () => global.CUET_API.prefetch(['/student/mock-tests', '/student/notes?']);
+        if (typeof global.requestIdleCallback === 'function') global.requestIdleCallback(warm, { timeout: 1500 });
+        else setTimeout(warm, 600);
+      }
       }, isStillHere);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
@@ -827,10 +844,26 @@
   function renderPracticeRunner(container) {
     const p = state.practice;
     if (!p || !p.questions.length) return renderUnitPracticeSetup(container, state.currentUnitId);
-    const sum = p.summary || {};
-    const pct = sum.total_questions > 0 ? Math.min(100, Math.round((sum.mastered_questions / sum.total_questions) * 100)) : 0;
-    const curQ = p.questions[p.currentIndex];
 
+    let posTimer = null;
+    const syncPosition = () => {
+      clearTimeout(posTimer);
+      posTimer = setTimeout(() => {
+        global.CUET_API.patch(`/student/practice/${p.session.id}/position`, { current_index: p.currentIndex }).catch(() => {});
+      }, 300);
+    };
+
+    const getMetricsHtml = () => {
+      const sum = p.summary || {};
+      const pct = sum.total_questions > 0 ? Math.min(100, Math.round(((sum.mastered_questions || 0) / sum.total_questions) * 100)) : 0;
+      return {
+        pct,
+        masteryHtml: `Unit Mastery: <strong>${sum.mastered_questions || 0} / ${sum.total_questions || p.questions.length}</strong> answered correctly at least once (${pct}%)`,
+        scoreHtml: `Session Score: <strong>${p.session.correct_count || 0}</strong> Correct &bull; <strong>${p.session.wrong_count || 0}</strong> Wrong`
+      };
+    };
+
+    const initialMetrics = getMetricsHtml();
     container.innerHTML = `
       <div class="cuet-page-header">
         <div>
@@ -841,74 +874,145 @@
 
       <div class="cuet-card" style="padding:14px 18px;">
         <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:0.84rem;margin-bottom:6px;">
-          <span>Unit Mastery: <strong>${sum.mastered_questions} / ${sum.total_questions}</strong> answered correctly at least once (${pct}%)</span>
-          <span>Session Score: <strong>${p.session.correct_count}</strong> Correct &bull; <strong>${p.session.wrong_count}</strong> Wrong</span>
+          <span id="pr-mastery-label">${initialMetrics.masteryHtml}</span>
+          <span id="pr-sess-score">${initialMetrics.scoreHtml}</span>
         </div>
-        <div class="cuet-progress-track"><div class="cuet-progress-fill" style="width:${pct}%"></div></div>
+        <div class="cuet-progress-track"><div id="pr-mastery-fill" class="cuet-progress-fill" style="width:${initialMetrics.pct}%"></div></div>
       </div>
 
-      ${renderQuestionBlock(curQ, p.currentIndex, p.questions.length)}
-      <div class="cuet-actions-row" style="justify-content:space-between;">
-        <button type="button" class="cuet-btn cuet-btn-secondary" id="pr-prev-q" ${p.currentIndex === 0 ? 'disabled' : ''}><i class="fa-solid fa-arrow-left"></i> Previous</button>
-        <button type="button" class="cuet-btn cuet-btn-primary" id="pr-next-q" ${p.currentIndex >= p.questions.length - 1 ? 'disabled' : ''}>Next Question <i class="fa-solid fa-arrow-right"></i></button>
+      <div id="pr-q-slot"></div>
+      <div class="cuet-actions-row" style="justify-content:space-between;margin-top:12px;">
+        <button type="button" class="cuet-btn cuet-btn-secondary" id="pr-prev-q"><i class="fa-solid fa-arrow-left"></i> Previous</button>
+        <button type="button" class="cuet-btn cuet-btn-primary" id="pr-next-q">Next Question <i class="fa-solid fa-arrow-right"></i></button>
       </div>
     `;
 
-    container.querySelector('#runner-exit').addEventListener('click', () => renderUnitPracticeSetup(container, p.unit.id));
+    const qSlot = container.querySelector('#pr-q-slot');
+    const prevBtn = container.querySelector('#pr-prev-q');
+    const nextBtn = container.querySelector('#pr-next-q');
+    const masteryLabel = container.querySelector('#pr-mastery-label');
+    const sessScoreEl = container.querySelector('#pr-sess-score');
+    const masteryFill = container.querySelector('#pr-mastery-fill');
 
-    container.querySelector('#pr-prev-q').addEventListener('click', () => {
+    const syncMetricsDom = () => {
+      const m = getMetricsHtml();
+      if (masteryLabel) masteryLabel.innerHTML = m.masteryHtml;
+      if (sessScoreEl) sessScoreEl.innerHTML = m.scoreHtml;
+      if (masteryFill) masteryFill.style.width = `${m.pct}%`;
+    };
+
+    const updateQuestionSlot = () => {
+      const curQ = p.questions[p.currentIndex];
+      qSlot.innerHTML = renderQuestionBlock(curQ, p.currentIndex, p.questions.length);
+      prevBtn.disabled = p.currentIndex === 0;
+      nextBtn.disabled = p.currentIndex >= p.questions.length - 1;
+    };
+
+    container.querySelector('#runner-exit').addEventListener('click', () => {
+      clearTimeout(posTimer);
+      renderUnitPracticeSetup(container, p.unit.id);
+    });
+
+    prevBtn.addEventListener('click', () => {
       if (p.currentIndex > 0) {
         p.currentIndex--;
-        global.CUET_API.patch(`/student/practice/${p.session.id}/position`, { current_index: p.currentIndex }).catch(() => {});
-        renderPracticeRunner(container);
+        updateQuestionSlot();
+        syncPosition();
       }
     });
-    container.querySelector('#pr-next-q').addEventListener('click', () => {
+    nextBtn.addEventListener('click', () => {
       if (p.currentIndex < p.questions.length - 1) {
         p.currentIndex++;
-        global.CUET_API.patch(`/student/practice/${p.session.id}/position`, { current_index: p.currentIndex }).catch(() => {});
-        renderPracticeRunner(container);
+        updateQuestionSlot();
+        syncPosition();
       }
     });
 
-    container.querySelectorAll('[data-toggle-qn]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const box = container.querySelector('#qn-box-' + btn.getAttribute('data-toggle-qn'));
+    // Event delegation on #pr-q-slot avoids rebinding listeners on every question switch
+    qSlot.addEventListener('click', async (e) => {
+      const toggleBtn = e.target.closest('[data-toggle-qn]');
+      if (toggleBtn) {
+        const box = qSlot.querySelector('#qn-box-' + toggleBtn.getAttribute('data-toggle-qn'));
         if (box) box.classList.toggle('hidden');
-      });
-    });
+        return;
+      }
 
-    container.querySelectorAll('[data-pick-q]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        if (!navigator.onLine) return toast('Internet connection required to submit MCQ answers.', 'error');
-        const qId = Number(btn.getAttribute('data-pick-q'));
-        const opt = btn.getAttribute('data-pick-opt');
-        const targetQ = p.questions.find((x) => x.id === qId);
-        if (!targetQ || targetQ.answered) return;
+      const pickBtn = e.target.closest('[data-pick-q]');
+      if (!pickBtn || pickBtn.disabled) return;
+      if (!navigator.onLine) return toast('Internet connection required to submit MCQ answers.', 'error');
 
-        // Disable buttons immediately to prevent double-submit race conditions
-        container.querySelectorAll(`[data-pick-q="${qId}"]`).forEach((b) => (b.disabled = true));
-        try {
-          const res = await global.CUET_API.post(`/student/practice/${p.session.id}/answer`, {
-            question_id: qId,
-            selected_option: opt,
-            current_index: p.currentIndex
-          });
-          targetQ.answered = true;
-          targetQ.locked = true;
-          targetQ.selected_option = res.selected_option;
-          targetQ.is_correct = res.is_correct;
+      const qId = Number(pickBtn.getAttribute('data-pick-q'));
+      const opt = pickBtn.getAttribute('data-pick-opt');
+      const targetQ = p.questions.find((x) => x.id === qId);
+      if (!targetQ || targetQ.answered) return;
+
+      // Instant zero-lag local evaluation when answer key is loaded in memory
+      if (targetQ.correct_option) {
+        const prevCorrectCount = p.session.correct_count || 0;
+        const prevWrongCount = p.session.wrong_count || 0;
+        const isCorrectLocal = opt === targetQ.correct_option;
+
+        targetQ.answered = true;
+        targetQ.locked = true;
+        targetQ.selected_option = opt;
+        targetQ.is_correct = isCorrectLocal;
+        if (isCorrectLocal) p.session.correct_count = prevCorrectCount + 1;
+        else p.session.wrong_count = prevWrongCount + 1;
+
+        updateQuestionSlot();
+        syncMetricsDom();
+
+        global.CUET_API.post(`/student/practice/${p.session.id}/answer`, {
+          question_id: qId,
+          selected_option: opt,
+          current_index: p.currentIndex
+        }).then((res) => {
           targetQ.correct_option = res.correct_option;
-          targetQ.quick_note = res.quick_note || '';
+          targetQ.quick_note = res.quick_note || targetQ.quick_note || '';
           p.session = res.session;
-          p.summary = res.summary;
-          renderPracticeRunner(container);
-        } catch (err) {
-          toast(err.message, 'error');
-          renderPracticeRunner(container);
-        }
-      });
+          if (res.summary) p.summary = res.summary;
+          syncMetricsDom();
+        }).catch((err) => {
+          if (err && err.status === 409) return; // already recorded
+          targetQ.answered = false;
+          targetQ.locked = false;
+          targetQ.selected_option = null;
+          p.session.correct_count = prevCorrectCount;
+          p.session.wrong_count = prevWrongCount;
+          toast(err.message || 'Failed to save answer.', 'error');
+          if (state.practice === p) {
+            updateQuestionSlot();
+            syncMetricsDom();
+          }
+        });
+        return;
+      }
+
+      // Fallback if question lacked local answer key
+      qSlot.querySelectorAll(`[data-pick-q="${qId}"]`).forEach((b) => (b.disabled = true));
+      try {
+        const res = await global.CUET_API.post(`/student/practice/${p.session.id}/answer`, {
+          question_id: qId,
+          selected_option: opt,
+          current_index: p.currentIndex
+        });
+        targetQ.answered = true;
+        targetQ.locked = true;
+        targetQ.selected_option = res.selected_option;
+        targetQ.is_correct = res.is_correct;
+        targetQ.correct_option = res.correct_option;
+        targetQ.quick_note = res.quick_note || '';
+        p.session = res.session;
+        if (res.summary) p.summary = res.summary;
+        updateQuestionSlot();
+        syncMetricsDom();
+      } catch (err) {
+        toast(err.message, 'error');
+        updateQuestionSlot();
+      }
     });
+
+    updateQuestionSlot();
   }
 
   // =========================================================================
@@ -1110,7 +1214,11 @@
       `;
 
       container.querySelectorAll('[data-open-mt]').forEach((b) => {
-        b.addEventListener('click', () => renderMockInstructions(container, Number(b.getAttribute('data-open-mt'))));
+        b.addEventListener('click', () => {
+          const id = Number(b.getAttribute('data-open-mt'));
+          const prefetched = tests.find((x) => x.id === id) || null;
+          renderMockInstructions(container, id, prefetched);
+        });
       });
       container.querySelectorAll('[data-review-att]').forEach((b) => {
         b.addEventListener('click', () => renderMockReviewFromServer(container, Number(b.getAttribute('data-review-att'))));
@@ -1121,12 +1229,24 @@
     }
   }
 
-  async function renderMockInstructions(container, testId) {
-    global.CUET_UI.setLoadingBar(true);
+  async function renderMockInstructions(container, testId, prefetchedTest = null) {
     try {
-      const res = await global.CUET_API.get(`/student/mock-tests/${testId}/instructions`);
-      global.CUET_UI.setLoadingBar(false);
-      const mt = res.mockTest;
+      let mt = null;
+      if (prefetchedTest) {
+        const actualCount = Math.min(Number(prefetchedTest.question_count || 0), Number(prefetchedTest.available_questions || 0));
+        const posM = Number(prefetchedTest.marks_per_correct != null ? prefetchedTest.marks_per_correct : 1);
+        mt = Object.assign({}, prefetchedTest, {
+          marks_per_correct: posM,
+          negative_marks_per_wrong: Number(prefetchedTest.negative_marks_per_wrong || 0),
+          actual_question_count: actualCount,
+          total_marks: Number((actualCount * posM).toFixed(2))
+        });
+      } else {
+        global.CUET_UI.setLoadingBar(true);
+        const res = await global.CUET_API.get(`/student/mock-tests/${testId}/instructions`);
+        global.CUET_UI.setLoadingBar(false);
+        mt = res.mockTest;
+      }
 
       container.innerHTML = `
         <div class="cuet-card" style="max-width:740px;margin:0 auto;">
@@ -1160,8 +1280,13 @@
       `;
 
       container.querySelector('#inst-back').addEventListener('click', () => renderMockTestsList(container));
-      container.querySelector('#inst-start-btn').addEventListener('click', async () => {
+      const startBtn = container.querySelector('#inst-start-btn');
+      startBtn.addEventListener('click', async () => {
         if (!navigator.onLine) return toast('Internet connection required.', 'error');
+        if (startBtn.disabled) return;
+        startBtn.disabled = true;
+        const origHtml = startBtn.innerHTML;
+        startBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Preparing Questions...';
         try {
           const started = await global.CUET_API.post(`/student/mock-tests/${testId}/start`, {});
           state.mock = {
@@ -1169,6 +1294,11 @@
             subject_name: started.subject_name,
             questions: started.questions || [],
             answers: {},
+            pendingSet: {},
+            pendingClear: new Set(),
+            syncTimer: null,
+            visHandler: null,
+            submitting: false,
             skippedSet: new Set(),
             currentIndex: 0,
             reviewFilterUnanswered: false,
@@ -1179,7 +1309,11 @@
           };
           startMockTimer(container);
           renderMockRunner(container);
-        } catch (err) { toast(err.message, 'error'); }
+        } catch (err) {
+          startBtn.disabled = false;
+          startBtn.innerHTML = origHtml;
+          toast(err.message, 'error');
+        }
       });
     } catch (err) {
       global.CUET_UI.setLoadingBar(false);
@@ -1227,15 +1361,54 @@
     m.timerInterval = setInterval(tick, 1000);
   }
 
+  function saveMockDraftLocal(m) {
+    if (!m || !m.attempt || !m.attempt.id) return;
+    try {
+      sessionStorage.setItem('cuet_mock_draft_' + m.attempt.id, JSON.stringify(m.answers || {}));
+    } catch (e) {}
+  }
+
+  function clearMockDraftLocal(attemptId) {
+    if (!attemptId) return;
+    try {
+      sessionStorage.removeItem('cuet_mock_draft_' + attemptId);
+    } catch (e) {}
+  }
+
+  function flushMockAnswers(m) {
+    if (!m || !m.attempt || m.submitting || m.timedOutLocked) return Promise.resolve();
+    const setEntries = m.pendingSet && Object.keys(m.pendingSet).length ? Object.assign({}, m.pendingSet) : null;
+    const clearList = m.pendingClear && m.pendingClear.size ? Array.from(m.pendingClear) : null;
+    if (!setEntries && !clearList) return Promise.resolve();
+
+    m.pendingSet = {};
+    m.pendingClear = new Set();
+    return global.CUET_API.post(`/student/mock-tests/attempts/${m.attempt.id}/answers`, {
+      set: setEntries || {},
+      clear: clearList || []
+    }).catch(() => {
+      // Restore dirty entries if network temporarily blipped so next flush or submit carries them
+      if (setEntries) m.pendingSet = Object.assign({}, setEntries, m.pendingSet);
+      if (clearList) clearList.forEach((id) => m.pendingClear.add(id));
+    });
+  }
+
+  function scheduleMockAnswerSync(m) {
+    if (!m) return;
+    saveMockDraftLocal(m);
+    clearTimeout(m.syncTimer);
+    m.syncTimer = setTimeout(() => {
+      flushMockAnswers(m);
+    }, 350);
+  }
+
   function renderMockRunner(container) {
     const m = state.mock;
     if (!m || !m.questions.length) return renderMockTestsList(container);
-    const curQ = m.questions[m.currentIndex];
-    const picked = m.answers[String(curQ.id)] || null;
-    const answeredCount = Object.keys(m.answers).length;
-    const unansweredIndices = m.questions
-      .map((q, idx) => (!m.answers[String(q.id)] ? idx : -1))
-      .filter((i) => i >= 0);
+
+    // Mount Mock Runner shell ONCE — all question switches and option clicks patch in place (< 1ms)!
+    const answeredCountInit = Object.keys(m.answers).length;
+    const unansweredCountInit = m.questions.length - answeredCountInit;
 
     container.innerHTML = `
       <div class="cuet-page-header">
@@ -1249,43 +1422,19 @@
         </div>
       </div>
 
-      ${m.timedOutLocked ? `<div class="cuet-alert cuet-alert-danger"><strong>Time Limit Expired:</strong> Answer modifications are locked. Please click Submit Test to view your results.</div>` : ''}
+      <div id="cuet-mock-timeout-banner" class="cuet-alert cuet-alert-danger ${m.timedOutLocked ? '' : 'hidden'}">
+        <strong>Time Limit Expired:</strong> Answer modifications are locked. Please click Submit Test to view your results.
+      </div>
 
       <div class="cuet-mock-layout">
-        <div class="cuet-mcq-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
-            <span class="cuet-badge cuet-badge-muted">Question ${m.currentIndex + 1} of ${m.questions.length}</span>
-            <small style="color:var(--cuet-text-muted)">${esc(curQ.unit_name || '')}</small>
-          </div>
-          <div style="font-size:1.05rem;font-weight:600;line-height:1.55;">${esc(curQ.question_text)}</div>
-          <div class="cuet-option-list">
-            ${['A', 'B', 'C', 'D'].map((L) => {
-              const text = curQ['option_' + L.toLowerCase()];
-              return `
-                <button type="button" class="cuet-option-btn ${picked === L ? 'selected' : ''}" data-mock-opt="${L}" ${m.timedOutLocked ? 'disabled' : ''}>
-                  <span class="cuet-option-letter">${L}</span>
-                  <span>${esc(text)}</span>
-                </button>
-              `;
-            }).join('')}
-          </div>
+        <div class="cuet-mcq-card" id="cuet-mock-q-slot"></div>
 
-          <div class="cuet-actions-row" style="justify-content:space-between;margin-top:18px;">
-            <div class="cuet-actions-row">
-              <button type="button" class="cuet-btn cuet-btn-secondary" id="mock-prev" ${m.currentIndex === 0 ? 'disabled' : ''}><i class="fa-solid fa-arrow-left"></i> Previous</button>
-              <button type="button" class="cuet-btn cuet-btn-warning" id="mock-skip" ${m.timedOutLocked ? 'disabled' : ''}>Skip Question</button>
-              ${picked && !m.timedOutLocked ? `<button type="button" class="cuet-btn cuet-btn-ghost" id="mock-clear">Clear Choice</button>` : ''}
-            </div>
-            <button type="button" class="cuet-btn cuet-btn-primary" id="mock-next" ${m.currentIndex >= m.questions.length - 1 ? 'disabled' : ''}>Next <i class="fa-solid fa-arrow-right"></i></button>
-          </div>
-        </div>
-
-        <div class="cuet-card">
+        <div class="cuet-card" id="cuet-mock-nav-card">
           <h3 style="font-size:0.95rem;margin-bottom:10px;">Question Navigator</h3>
           <div style="font-size:0.8rem;color:var(--cuet-text-muted);margin-bottom:10px;">
-            Answered: <strong>${answeredCount}</strong> &bull; Unanswered: <strong>${unansweredIndices.length}</strong>
+            Answered: <strong id="mock-ans-cnt">${answeredCountInit}</strong> &bull; Unanswered: <strong id="mock-unans-cnt">${unansweredCountInit}</strong>
           </div>
-          <div class="cuet-palette-grid">
+          <div class="cuet-palette-grid" id="cuet-mock-palette">
             ${m.questions.map((q, idx) => {
               const isAns = Boolean(m.answers[String(q.id)]);
               const isSkip = m.skippedSet.has(q.id) && !isAns;
@@ -1297,16 +1446,22 @@
               return `<button type="button" class="${cls}" data-jump-idx="${idx}">${idx + 1}</button>`;
             }).join('')}
           </div>
-          ${unansweredIndices.length > 0 ? `
-            <button type="button" class="cuet-btn cuet-btn-sm cuet-btn-secondary" id="mock-next-unans" style="width:100%;margin-top:12px;">
-              Review Unanswered (${unansweredIndices.length})
-            </button>
-          ` : ''}
+          <button type="button" class="cuet-btn cuet-btn-sm cuet-btn-secondary ${unansweredCountInit > 0 ? '' : 'hidden'}" id="mock-next-unans" style="width:100%;margin-top:12px;">
+            Review Unanswered (<span id="mock-unans-btn-cnt">${unansweredCountInit}</span>)
+          </button>
         </div>
       </div>
     `;
 
-    // Sync timer text immediately on re-render
+    const qSlot = container.querySelector('#cuet-mock-q-slot');
+    const paletteEl = container.querySelector('#cuet-mock-palette');
+    const ansCntEl = container.querySelector('#mock-ans-cnt');
+    const unansCntEl = container.querySelector('#mock-unans-cnt');
+    const nextUnansBtn = container.querySelector('#mock-next-unans');
+    const unansBtnCntEl = container.querySelector('#mock-unans-btn-cnt');
+    const submitTopBtn = container.querySelector('#mock-submit-top');
+    const timeoutBanner = container.querySelector('#cuet-mock-timeout-banner');
+
     if (m.attempt.is_timed && m.attempt.time_limit_minutes) {
       const endMs = new Date(m.attempt.started_at).getTime() + m.attempt.time_limit_minutes * 60000;
       const remSec = Math.max(0, Math.floor((endMs - Date.now()) / 1000));
@@ -1317,75 +1472,192 @@
       }
     }
 
-    container.querySelectorAll('[data-mock-opt]').forEach((b) => {
-      b.addEventListener('click', () => {
-        if (m.timedOutLocked) return;
-        const opt = b.getAttribute('data-mock-opt');
-        m.answers[String(curQ.id)] = opt;
+    const syncCounts = () => {
+      const ansCnt = Object.keys(m.answers).length;
+      const unansCnt = m.questions.length - ansCnt;
+      if (ansCntEl) ansCntEl.textContent = String(ansCnt);
+      if (unansCntEl) unansCntEl.textContent = String(unansCnt);
+      if (unansBtnCntEl) unansBtnCntEl.textContent = String(unansCnt);
+      if (nextUnansBtn) nextUnansBtn.classList.toggle('hidden', unansCnt <= 0);
+    };
+
+    const syncPaletteButton = (idx) => {
+      const btn = paletteEl.querySelector(`[data-jump-idx="${idx}"]`);
+      if (!btn) return;
+      const q = m.questions[idx];
+      const isAns = Boolean(m.answers[String(q.id)]);
+      const isSkip = m.skippedSet.has(q.id) && !isAns;
+      btn.className = [
+        'cuet-palette-btn',
+        idx === m.currentIndex ? 'current' : '',
+        isAns ? 'answered' : (isSkip ? 'skipped' : '')
+      ].filter(Boolean).join(' ');
+    };
+
+    const renderQuestionSlot = () => {
+      const curQ = m.questions[m.currentIndex];
+      const picked = m.answers[String(curQ.id)] || null;
+      if (timeoutBanner) timeoutBanner.classList.toggle('hidden', !m.timedOutLocked);
+
+      qSlot.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+          <span class="cuet-badge cuet-badge-muted">Question ${m.currentIndex + 1} of ${m.questions.length}</span>
+          <small style="color:var(--cuet-text-muted)">${esc(curQ.unit_name || '')}</small>
+        </div>
+        <div style="font-size:1.05rem;font-weight:600;line-height:1.55;">${esc(curQ.question_text)}</div>
+        <div class="cuet-option-list">
+          ${['A', 'B', 'C', 'D'].map((L) => {
+            const text = curQ['option_' + L.toLowerCase()];
+            return `
+              <button type="button" class="cuet-option-btn ${picked === L ? 'selected' : ''}" data-mock-opt="${L}" ${m.timedOutLocked ? 'disabled' : ''}>
+                <span class="cuet-option-letter">${L}</span>
+                <span>${esc(text)}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+
+        <div class="cuet-actions-row" style="justify-content:space-between;margin-top:18px;">
+          <div class="cuet-actions-row">
+            <button type="button" class="cuet-btn cuet-btn-secondary" id="mock-prev" ${m.currentIndex === 0 ? 'disabled' : ''}><i class="fa-solid fa-arrow-left"></i> Previous</button>
+            <button type="button" class="cuet-btn cuet-btn-warning" id="mock-skip" ${m.timedOutLocked ? 'disabled' : ''}>Skip Question</button>
+            <button type="button" class="cuet-btn cuet-btn-ghost ${picked && !m.timedOutLocked ? '' : 'hidden'}" id="mock-clear">Clear Choice</button>
+          </div>
+          <button type="button" class="cuet-btn cuet-btn-primary" id="mock-next" ${m.currentIndex >= m.questions.length - 1 ? 'disabled' : ''}>Next <i class="fa-solid fa-arrow-right"></i></button>
+        </div>
+      `;
+    };
+
+    const goToQuestion = (nextIdx) => {
+      if (nextIdx === m.currentIndex || nextIdx < 0 || nextIdx >= m.questions.length) return;
+      const oldIdx = m.currentIndex;
+      m.currentIndex = nextIdx;
+      syncPaletteButton(oldIdx);
+      syncPaletteButton(nextIdx);
+      renderQuestionSlot();
+    };
+
+    // Ultra-fast delegated click handlers (never rebuild palette grid on option click!)
+    qSlot.addEventListener('click', (e) => {
+      const optBtn = e.target.closest('[data-mock-opt]');
+      if (optBtn) {
+        if (m.timedOutLocked || m.submitting) return;
+        const curQ = m.questions[m.currentIndex];
+        const opt = optBtn.getAttribute('data-mock-opt');
+        const qKey = String(curQ.id);
+        if (m.answers[qKey] === opt) return;
+
+        m.answers[qKey] = opt;
         m.skippedSet.delete(curQ.id);
-        global.CUET_API.post(`/student/mock-tests/attempts/${m.attempt.id}/answer`, {
-          question_id: curQ.id,
-          selected_option: opt
-        }).catch(() => {});
-        renderMockRunner(container);
-      });
+        m.pendingClear.delete(qKey);
+        m.pendingSet[qKey] = opt;
+
+        // Instant in-place DOM update (< 0.5ms)
+        qSlot.querySelectorAll('[data-mock-opt]').forEach((b) => {
+          b.classList.toggle('selected', b.getAttribute('data-mock-opt') === opt);
+        });
+        const clrBtn = qSlot.querySelector('#mock-clear');
+        if (clrBtn) clrBtn.classList.remove('hidden');
+        syncPaletteButton(m.currentIndex);
+        syncCounts();
+        scheduleMockAnswerSync(m);
+        return;
+      }
+
+      if (e.target.closest('#mock-clear')) {
+        if (m.timedOutLocked || m.submitting) return;
+        const curQ = m.questions[m.currentIndex];
+        const qKey = String(curQ.id);
+        delete m.answers[qKey];
+        delete m.pendingSet[qKey];
+        m.pendingClear.add(qKey);
+
+        qSlot.querySelectorAll('[data-mock-opt]').forEach((b) => b.classList.remove('selected'));
+        const clrBtn = qSlot.querySelector('#mock-clear');
+        if (clrBtn) clrBtn.classList.add('hidden');
+        syncPaletteButton(m.currentIndex);
+        syncCounts();
+        scheduleMockAnswerSync(m);
+        return;
+      }
+
+      if (e.target.closest('#mock-prev')) {
+        goToQuestion(m.currentIndex - 1);
+        return;
+      }
+      if (e.target.closest('#mock-next')) {
+        goToQuestion(m.currentIndex + 1);
+        return;
+      }
+      if (e.target.closest('#mock-skip')) {
+        if (m.timedOutLocked) return;
+        const curQ = m.questions[m.currentIndex];
+        m.skippedSet.add(curQ.id);
+        syncPaletteButton(m.currentIndex);
+        if (m.currentIndex < m.questions.length - 1) goToQuestion(m.currentIndex + 1);
+      }
     });
 
-    if (container.querySelector('#mock-clear')) {
-      container.querySelector('#mock-clear').addEventListener('click', () => {
-        delete m.answers[String(curQ.id)];
-        global.CUET_API.post(`/student/mock-tests/attempts/${m.attempt.id}/answer`, {
-          question_id: curQ.id,
-          selected_option: null
-        }).catch(() => {});
-        renderMockRunner(container);
-      });
-    }
+    paletteEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-jump-idx]');
+      if (!btn) return;
+      goToQuestion(Number(btn.getAttribute('data-jump-idx')));
+    });
 
-    container.querySelector('#mock-prev').addEventListener('click', () => {
-      if (m.currentIndex > 0) { m.currentIndex--; renderMockRunner(container); }
-    });
-    container.querySelector('#mock-next').addEventListener('click', () => {
-      if (m.currentIndex < m.questions.length - 1) { m.currentIndex++; renderMockRunner(container); }
-    });
-    container.querySelector('#mock-skip').addEventListener('click', () => {
-      m.skippedSet.add(curQ.id);
-      if (m.currentIndex < m.questions.length - 1) m.currentIndex++;
-      renderMockRunner(container);
-    });
-    container.querySelectorAll('[data-jump-idx]').forEach((b) => {
-      b.addEventListener('click', () => {
-        m.currentIndex = Number(b.getAttribute('data-jump-idx'));
-        renderMockRunner(container);
-      });
-    });
-    if (container.querySelector('#mock-next-unans')) {
-      container.querySelector('#mock-next-unans').addEventListener('click', () => {
+    if (nextUnansBtn) {
+      nextUnansBtn.addEventListener('click', () => {
+        const unansweredIndices = m.questions
+          .map((q, idx) => (!m.answers[String(q.id)] ? idx : -1))
+          .filter((i) => i >= 0);
+        if (!unansweredIndices.length) return;
         const nextUn = unansweredIndices.find((i) => i > m.currentIndex);
-        m.currentIndex = nextUn !== undefined ? nextUn : unansweredIndices[0];
-        renderMockRunner(container);
+        goToQuestion(nextUn !== undefined ? nextUn : unansweredIndices[0]);
       });
     }
-    container.querySelector('#mock-submit-top').addEventListener('click', () => {
-      const msg = unansweredIndices.length > 0
-        ? `You still have ${unansweredIndices.length} unanswered question(s). Submit Mock Test now?`
+
+    submitTopBtn.addEventListener('click', () => {
+      if (m.submitting) return;
+      const unansweredCount = m.questions.length - Object.keys(m.answers).length;
+      const msg = unansweredCount > 0
+        ? `You still have ${unansweredCount} unanswered question(s). Submit Mock Test now?`
         : 'Submit Mock Test and view your results?';
       if (confirm(msg)) submitMockTest(container, m.timedOutLocked);
     });
+
+    // Flush pending answers if student switches app/tab on mobile or desktop
+    m.visHandler = () => {
+      if (document.visibilityState === 'hidden') flushMockAnswers(m);
+    };
+    document.addEventListener('visibilitychange', m.visHandler);
+
+    renderQuestionSlot();
   }
 
   async function submitMockTest(container, timedOut) {
     const m = state.mock;
-    if (!m) return;
+    if (!m || m.submitting) return;
+    m.submitting = true;
+    const submitBtn = container.querySelector('#mock-submit-top');
+    const origBtnHtml = submitBtn ? submitBtn.innerHTML : '';
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Calculating Score...';
+    }
     cleanupMockTimer();
     try {
       const res = await global.CUET_API.post(`/student/mock-tests/attempts/${m.attempt.id}/submit`, {
         answers_map: m.answers,
         timed_out: Boolean(timedOut)
       });
+      clearMockDraftLocal(m.attempt.id);
       state.mock = null;
       renderMockResultReview(container, res);
     } catch (err) {
+      m.submitting = false;
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = origBtnHtml;
+      }
       toast(err.message, 'error');
     }
   }

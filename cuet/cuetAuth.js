@@ -13,7 +13,7 @@ const CUET_TOKEN_SECRET = process.env.CUET_AUTH_SECRET || crypto
 
 const STANDARD_TTL_SEC = 60 * 60 * 24 * 7; // 7 days
 const REMEMBER_ME_TTL_SEC = 60 * 60 * 24 * 30; // 30 days
-const AUTH_CACHE_TTL_MS = 15000;
+const AUTH_CACHE_TTL_MS = 45000;
 const cuetUserCache = new Map();
 
 function invalidateCuetAuthCache(userId) {
@@ -307,22 +307,50 @@ async function assertStudentSubjectAccess(student, subjectId, requireEnabled = t
 }
 
 async function assertStudentUnitAccess(student, unitId, requireEnabled = true) {
-  const unit = await db.get(
-    `SELECT u.*, s.name AS subject_name, s.is_enabled AS subject_enabled
+  const row = await db.get(
+    `SELECT u.id, u.subject_id, u.unit_number, u.name, u.description, u.sort_order, u.is_enabled,
+            s.name AS subject_name, s.slug AS subject_slug, s.description AS subject_description,
+            s.sort_order AS subject_sort_order, s.is_enabled AS subject_enabled,
+            ${student.assign_all_subjects
+              ? 'TRUE'
+              : 'EXISTS (SELECT 1 FROM cuet_student_subjects ss WHERE ss.student_id = $2 AND ss.subject_id = s.id)'} AS is_assigned
      FROM cuet_units u
      JOIN cuet_subjects s ON s.id = u.subject_id
      WHERE u.id = $1`,
-    [unitId]
+    student.assign_all_subjects ? [unitId] : [unitId, student.id]
   );
-  if (!unit) {
+  if (!row) {
     return { allowed: false, status: 404, error: 'Unit not found.' };
   }
-  const subjCheck = await assertStudentSubjectAccess(student, unit.subject_id, requireEnabled);
-  if (!subjCheck.allowed) return subjCheck;
-  if (requireEnabled && !unit.is_enabled) {
+  if (!row.is_assigned) {
+    return { allowed: false, status: 403, error: 'You are not assigned to this subject.' };
+  }
+  if (requireEnabled && !row.subject_enabled) {
+    return { allowed: false, status: 403, error: 'This subject is currently locked by the administrator.' };
+  }
+  if (requireEnabled && !row.is_enabled) {
     return { allowed: false, status: 403, error: 'This unit is currently locked by the administrator.' };
   }
-  return { allowed: true, subject: subjCheck.subject, unit };
+  const subject = {
+    id: row.subject_id,
+    name: row.subject_name,
+    slug: row.subject_slug,
+    description: row.subject_description,
+    sort_order: row.subject_sort_order,
+    is_enabled: row.subject_enabled
+  };
+  const unit = {
+    id: row.id,
+    subject_id: row.subject_id,
+    unit_number: row.unit_number,
+    name: row.name,
+    description: row.description,
+    sort_order: row.sort_order,
+    is_enabled: row.is_enabled,
+    subject_name: row.subject_name,
+    subject_enabled: row.subject_enabled
+  };
+  return { allowed: true, subject, unit };
 }
 
 module.exports = {

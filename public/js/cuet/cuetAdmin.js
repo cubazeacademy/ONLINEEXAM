@@ -243,7 +243,20 @@
 
         const sInput = container.querySelector('#stud-search');
         const stSelect = container.querySelector('#stud-status-filter');
-        sInput.addEventListener('input', () => draw(sInput.value, stSelect.value));
+        let studSearchTimer = null;
+        sInput.addEventListener('input', () => {
+          const val = sInput.value;
+          const pos = sInput.selectionStart;
+          clearTimeout(studSearchTimer);
+          studSearchTimer = setTimeout(() => {
+            draw(val, stSelect.value);
+            const nextIn = container.querySelector('#stud-search');
+            if (nextIn) {
+              nextIn.focus();
+              try { nextIn.setSelectionRange(pos, pos); } catch (e) {}
+            }
+          }, 140);
+        });
         stSelect.addEventListener('change', () => draw(sInput.value, stSelect.value));
 
         container.querySelector('#btn-add-student').addEventListener('click', () => openStudentModal(null, () => renderStudents(container, user)));
@@ -931,6 +944,9 @@
         applyFilters(1);
       });
       container.querySelector('#mcq-f-unit').addEventListener('change', () => applyFilters(1));
+      container.querySelector('#mcq-f-search').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); applyFilters(1); }
+      });
       container.querySelector('#mcq-f-apply').addEventListener('click', () => applyFilters(1));
       container.querySelector('#mcq-prev').addEventListener('click', () => applyFilters(page - 1));
       container.querySelector('#mcq-next').addEventListener('click', () => applyFilters(page + 1));
@@ -1145,10 +1161,15 @@
           .catch((e) => toast(e.message, 'error'));
       });
 
-      container.querySelector('#xl-preview-btn').addEventListener('click', async () => {
+      const previewBtn = container.querySelector('#xl-preview-btn');
+      previewBtn.addEventListener('click', async () => {
         const fileInput = container.querySelector('#xl-file-input');
         const file = fileInput.files && fileInput.files[0];
         if (!file) return toast('Please choose an Excel (.xlsx / .xls / .csv) file first.', 'error');
+        if (previewBtn.disabled) return;
+        previewBtn.disabled = true;
+        const origPreviewHtml = previewBtn.innerHTML;
+        previewBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Validating...';
 
         try {
           const b64 = await fileToBase64(file);
@@ -1190,6 +1211,9 @@
           `;
         } catch (err) {
           toast(err.message, 'error');
+        } finally {
+          previewBtn.disabled = false;
+          previewBtn.innerHTML = origPreviewHtml;
         }
       });
 
@@ -1199,6 +1223,10 @@
         if (importModeSel.value === 'replace_all' && !confirmReplace) {
           return toast('Please check the Replace All confirmation box first.', 'error');
         }
+        if (importBtn.disabled) return;
+        importBtn.disabled = true;
+        const origImpHtml = importBtn.innerHTML;
+        importBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Importing...';
         try {
           const res = await global.CUET_API.post('/admin/mcq-excel/import', {
             subject_id: subjSel.value,
@@ -1212,6 +1240,8 @@
           toast(`Imported ${res.importedCount} MCQs successfully.`, 'success');
           renderExcelUpload(container);
         } catch (err) {
+          importBtn.disabled = false;
+          importBtn.innerHTML = origImpHtml;
           toast(err.message, 'error');
           renderExcelUpload(container);
         }

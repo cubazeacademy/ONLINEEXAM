@@ -102,6 +102,8 @@ async function notifyAssignedStudents({
   }
 }
 
+const dailyReminderCache = new Set();
+
 /**
  * Generates deduplicated daily reminders (max once per day per reminder type per student)
  * encouraging students to attend pending MCQ practice and complete unfinished units.
@@ -109,6 +111,19 @@ async function notifyAssignedStudents({
 async function ensureDailyRemindersForStudent(studentId, assignAllSubjects = false) {
   try {
     const today = new Date().toISOString().slice(0, 10);
+    const cacheKey = `${studentId}:${today}`;
+    if (dailyReminderCache.has(cacheKey)) return;
+
+    const dedupeKey = `daily_reminder_practice_${today}`;
+    const alreadySent = await db.get(
+      `SELECT 1 FROM cuet_notifications WHERE student_id = $1 AND dedupe_key = $2 LIMIT 1`,
+      [studentId, dedupeKey]
+    );
+    if (alreadySent) {
+      if (dailyReminderCache.size > 1000) dailyReminderCache.clear();
+      dailyReminderCache.add(cacheKey);
+      return;
+    }
 
     const incompleteUnits = await db.all(
       `SELECT u.id AS unit_id, u.name AS unit_name, u.subject_id, s.name AS subject_name,
@@ -133,7 +148,11 @@ async function ensureDailyRemindersForStudent(studentId, assignAllSubjects = fal
       [studentId, Boolean(assignAllSubjects)]
     );
 
-    if (!incompleteUnits.length) return;
+    if (!incompleteUnits.length) {
+      if (dailyReminderCache.size > 1000) dailyReminderCache.clear();
+      dailyReminderCache.add(cacheKey);
+      return;
+    }
 
     const totalPendingQuestions = incompleteUnits.reduce(
       (sum, row) => sum + Math.max(0, row.active_q_count - row.mastered_q_count),
@@ -155,9 +174,11 @@ async function ensureDailyRemindersForStudent(studentId, assignAllSubjects = fal
           subject_id: firstUnit.subject_id,
           unit_id: firstUnit.unit_id
         }),
-        `daily_reminder_practice_${today}`
+        dedupeKey
       ]
     );
+    if (dailyReminderCache.size > 1000) dailyReminderCache.clear();
+    dailyReminderCache.add(cacheKey);
   } catch (err) {
     console.error('CUET ensureDailyRemindersForStudent warning:', err.message);
   }

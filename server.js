@@ -39,7 +39,20 @@ app.use(express.static(path.join(__dirname, 'public'), {
   }
 }));
 
-// Attach authenticated session context for all /api/* requests (Zero overhead stateless HMAC check)
+// System 5: CUET Learning Platform (Completely independent fifth system, lazy-mounted)
+app.use('/api/cuet', (req, res, next) => {
+  try {
+    const cuetRouter = require('./cuet/cuetRoutes');
+    return cuetRouter(req, res, next);
+  } catch (err) {
+    console.error('Failed to load CUET router:', err);
+    return res.status(500).json({
+      error: 'CUET Learning Platform router failed to load: ' + err.message
+    });
+  }
+});
+
+// Attach authenticated session context for all other /api/* requests (Zero overhead stateless HMAC check)
 app.use('/api', attachSessionUser);
 
 // Health check endpoint
@@ -111,6 +124,20 @@ app.get('/uploads/generated_schedules/:fileName', (req, res) => {
     console.error('Error streaming PDF:', e);
   }
   res.status(404).send('Schedule PDF not found.');
+});
+
+// System 5 SPA entry: /cuet & /cuet/* (Direct URL access & refresh support)
+app.get(['/cuet', '/cuet/*'], (req, res) => {
+  const candidates = [
+    path.join(__dirname, 'public', 'cuet.html'),
+    path.join(process.cwd(), 'public', 'cuet.html')
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) {
+      return res.sendFile(c);
+    }
+  }
+  return res.status(404).send('cuet.html not found');
 });
 
 // Fallback to index.html for SPA routing with multi-path resolution

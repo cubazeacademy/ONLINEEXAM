@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-label="CUET Learning Platform Icon">
+  <defs>
+    <linearGradient id="cuetBgGrad" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f766e"/>
+      <stop offset="55%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#312e81"/>
+    </linearGradient>
+    <linearGradient id="cuetAccentGrad" x1="20" y1="16" x2="46" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fde68a"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="16" fill="url(#cuetBgGrad)" stroke="rgba(255,255,255,0.22)" stroke-width="1.5"/>
+  <!-- Stylized Open Book + Knowledge Pillar -->
+  <path d="M16 23.5C16 21.8 17.3 20.6 19 20.9C23.8 21.7 28.4 23.4 31.2 26V44.8C27.9 42.3 23.1 40.9 18.2 40.5C17 40.4 16 39.4 16 38.1V23.5Z" fill="#ffffff" fill-opacity="0.95"/>
+  <path d="M48 23.5C48 21.8 46.7 20.6 45 20.9C40.2 21.7 35.6 23.4 32.8 26V44.8C36.1 42.3 40.9 40.9 45.8 40.5C47 40.4 48 39.4 48 38.1V23.5Z" fill="#e0f2fe" fill-opacity="0.95"/>
+  <!-- Academic Torch / Rising Spark Crest -->
+  <path d="M32 13L34.7 18.7L40.5 21.2L34.7 23.7L32 29.4L29.3 23.7L23.5 21.2L29.3 18.7L32 13Z" fill="url(#cuetAccentGrad)"/>
+  <!-- Subtle Spine Base -->
+  <rect x="29.8" y="45.8" width="4.4" height="4.2" rx="2" fill="#38bdf8"/>
+</svg>

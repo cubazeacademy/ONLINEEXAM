@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CUET Learning Platform</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/cuet/cuet-favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" />
+  <link rel="stylesheet" href="/css/cuet.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('cuet_theme') || 'light';
+        document.documentElement.setAttribute('data-theme', saved === 'dark' ? 'dark' : 'light');
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <!-- Initial Branded Loading Screen -->
+  <div id="cuet-loading-screen" class="cuet-loading-screen">
+    <div class="cuet-loading-card">
+      <img src="/assets/cuet/cuet-logo.svg" alt="CUET Learning Platform" class="cuet-loading-logo" />
+      <div class="cuet-spinner"></div>
+      <p class="cuet-loading-text">Loading CUET Learning Platform...</p>
+    </div>
+  </div>
+
+  <!-- Common Login View (Main App Admin, CUET Admin, Student) -->
+  <div id="cuet-login-view" class="cuet-login-shell hidden">
+    <div class="cuet-login-card">
+      <div class="cuet-login-brand">
+        <img src="/assets/cuet/cuet-logo.svg" alt="CUET Learning Platform" class="cuet-brand-img" />
+        <button type="button" class="cuet-icon-btn" id="login-theme-toggle" title="Toggle Light / Dark Mode" aria-label="Toggle theme">
+          <i class="fa-solid fa-moon"></i>
+        </button>
+      </div>
+      <h1 class="cuet-login-title">Sign In to CUET Portal</h1>
+      <p class="cuet-login-subtitle">Access MSW, Applied Psychology practice modules, study notes &amp; mock tests.</p>
+
+      <div id="cuet-login-error" class="cuet-alert cuet-alert-danger hidden"></div>
+
+      <form id="cuet-login-form" class="cuet-form" autocomplete="on">
+        <div class="cuet-field">
+          <label for="cuet-username">Username</label>
+          <div class="cuet-input-wrap">
+            <i class="fa-solid fa-user"></i>
+            <input id="cuet-username" name="username" type="text" placeholder="Enter your username" required autocomplete="username" />
+          </div>
+        </div>
+
+        <div class="cuet-field">
+          <label for="cuet-password">Password</label>
+          <div class="cuet-input-wrap">
+            <i class="fa-solid fa-lock"></i>
+            <input id="cuet-password" name="password" type="password" placeholder="Enter your password" required autocomplete="current-password" />
+            <button type="button" id="cuet-toggle-pw" class="cuet-pw-eye" aria-label="Show or hide password">
+              <i class="fa-solid fa-eye"></i>
+            </button>
+          </div>
+        </div>
+
+        <label class="cuet-checkbox-row">
+          <input type="checkbox" id="cuet-remember-me" checked />
+          <span>Keep me signed in on this device</span>
+        </label>
+
+        <button type="submit" id="cuet-login-submit" class="cuet-btn cuet-btn-primary cuet-btn-block">
+          <i class="fa-solid fa-right-to-bracket"></i>
+          <span>Login to CUET Learning Platform</span>
+        </button>
+      </form>
+
+      <div class="cuet-login-footer">
+        <p><i class="fa-solid fa-shield-halved"></i> Forgot Password? Contact your CUET Administrator to reset your credentials.</p>
+        <a href="/" class="cuet-back-hub-link"><i class="fa-solid fa-arrow-left"></i> Academic Portal Main Login</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Authenticated Application Shell -->
+  <div id="cuet-app-shell" class="cuet-shell hidden">
+    <!-- Mobile Drawer Backdrop -->
+    <div id="cuet-sidebar-backdrop" class="cuet-sidebar-backdrop hidden"></div>
+
+    <!-- Sidebar Navigation (Desktop Left / Tablet Collapsible / Mobile Drawer) -->
+    <aside id="cuet-sidebar" class="cuet-sidebar" aria-label="Primary Navigation">
+      <div class="cuet-sidebar-header">
+        <a href="#dashboard" class="cuet-sidebar-brand" id="cuet-brand-link">
+          <img src="/assets/cuet/cuet-logo.svg" alt="CUET Learning Platform" class="cuet-sidebar-logo" />
+        </a>
+        <button type="button" class="cuet-icon-btn cuet-mobile-close" id="cuet-sidebar-close" aria-label="Close menu">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <div id="cuet-user-badge" class="cuet-sidebar-user"></div>
+
+      <nav id="cuet-sidebar-nav" class="cuet-sidebar-nav"></nav>
+
+      <div class="cuet-sidebar-footer">
+        <button type="button" id="cuet-hub-return-btn" class="cuet-nav-btn hidden">
+          <i class="fa-solid fa-grid-2"></i>
+          <span>Main System Hub</span>
+        </button>
+        <button type="button" id="cuet-logout-btn" class="cuet-nav-btn cuet-nav-danger">
+          <i class="fa-solid fa-right-from-bracket"></i>
+          <span>Logout</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="cuet-main-wrap">
+      <header class="cuet-topbar">
+        <div class="cuet-topbar-left">
+          <button type="button" id="cuet-menu-toggle" class="cuet-icon-btn" aria-label="Toggle navigation menu">
+            <i class="fa-solid fa-bars"></i>
+          </button>
+          <div class="cuet-search-box" id="cuet-global-search-wrap">
+            <i class="fa-solid fa-magnifying-glass"></i>
+            <input type="search" id="cuet-global-search-input" placeholder="Search subjects, units, MCQs, or notes..." autocomplete="off" />
+            <div id="cuet-global-search-results" class="cuet-search-dropdown hidden"></div>
+          </div>
+        </div>
+
+        <div class="cuet-topbar-right">
+          <span id="cuet-offline-pill" class="cuet-offline-pill hidden">
+            <i class="fa-solid fa-wifi-slash"></i> Offline Mode (Notes Cached)
+          </span>
+
+          <div id="cuet-notif-wrap" class="cuet-notif-wrap hidden">
+            <button type="button" id="cuet-notif-bell" class="cuet-icon-btn" title="Notifications" aria-label="Notifications">
+              <i class="fa-solid fa-bell"></i>
+              <span id="cuet-notif-badge" class="cuet-badge-dot hidden">0</span>
+            </button>
+            <div id="cuet-notif-popover" class="cuet-notif-popover hidden"></div>
+          </div>
+
+          <button type="button" id="cuet-theme-toggle" class="cuet-icon-btn" title="Toggle Light / Dark Mode" aria-label="Toggle theme">
+            <i class="fa-solid fa-moon"></i>
+          </button>
+        </div>
+      </header>
+
+      <main id="cuet-main-content" class="cuet-main-content"></main>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="cuet-toast-container" class="cuet-toast-container" aria-live="polite"></div>
+
+  <!-- Reusable Modal Overlay -->
+  <div id="cuet-modal-overlay" class="cuet-modal-overlay hidden" role="dialog" aria-modal="true">
+    <div id="cuet-modal-box" class="cuet-modal-box">
+      <div class="cuet-modal-header">
+        <h3 id="cuet-modal-title">Modal</h3>
+        <button type="button" id="cuet-modal-close" class="cuet-icon-btn" aria-label="Close modal">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+      <div id="cuet-modal-body" class="cuet-modal-body"></div>
+    </div>
+  </div>
+
+  <script src="/js/cuet/cuetApi.js"></script>
+  <script src="/js/cuet/cuetAdmin.js"></script>
+  <script src="/js/cuet/cuetStudent.js"></script>
+  <script src="/js/cuet/cuetApp.js"></script>
+</body>
+</html>

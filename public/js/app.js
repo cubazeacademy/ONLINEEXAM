@@ -210,6 +210,31 @@ const SYSTEM_REGISTRY = [
       'Template Editor'
     ],
     status: 'active'
+  },
+  {
+    id: 'cuet-learning',
+    title: 'CUET Learning Platform',
+    shortTitle: 'CUET Learning',
+    badge: 'CUET PREP SYSTEM',
+    badgeColor: '#0f766e',
+    badgeBg: '#f0fdfa',
+    badgeBorder: '#99f6e4',
+    description: 'Complete MSW & Applied Psychology preparation platform with Unit MCQ practice, Quick Notes, Study PDFs & Mock Tests',
+    icon: 'fa-solid fa-book-open-reader',
+    iconImage: '/assets/cuet/cuet-favicon.svg',
+    gradient: 'linear-gradient(135deg, #0f766e 0%, #0284c7 100%)',
+    accentColor: '#0f766e',
+    glowColor: 'rgba(15, 118, 110, 0.3)',
+    externalUrl: '/cuet',
+    allowedRoles: ['admin', 'super_admin', 'cuet_admin', 'cuet_student'],
+    tags: [
+      'MSW & Psychology',
+      'Unit Practice',
+      'Mock Tests',
+      'Study Notes',
+      'Progress Reports'
+    ],
+    status: 'active'
   }
 ];
 
@@ -242,6 +267,11 @@ function renderSystemSelectionCards() {
     return sys.allowedRoles.includes(role);
   });
 
+  const countPill = document.getElementById('hub-systems-count-pill');
+  if (countPill) {
+    countPill.innerHTML = `<i class="fa-solid fa-cubes"></i> ${availableSystems.length} Systems Available`;
+  }
+
   if (availableSystems.length === 0) {
     container.innerHTML = `
       <div class="alert-box alert-error" style="grid-column: 1 / -1;">
@@ -253,6 +283,9 @@ function renderSystemSelectionCards() {
 
   container.innerHTML = availableSystems.map(sys => {
     const tagsHtml = (sys.tags || []).map(t => `<span class="system-tag">${escapeHtml(t)}</span>`).join('');
+    const iconHtml = sys.iconImage
+      ? `<img src="${sys.iconImage}" alt="${escapeHtml(sys.title)}" style="width:30px;height:30px;border-radius:6px;">`
+      : `<i class="${sys.icon}"></i>`;
     return `
       <div class="system-card" 
            style="--card-accent: ${sys.accentColor}; --card-gradient: ${sys.gradient}; --card-glow: ${sys.glowColor}; --card-badge-bg: ${sys.badgeBg}; --card-badge-color: ${sys.badgeColor}; --card-badge-border: ${sys.badgeBorder};"
@@ -263,7 +296,7 @@ function renderSystemSelectionCards() {
         <div>
           <div class="system-card-header">
             <div class="system-card-icon">
-              <i class="${sys.icon}"></i>
+              ${iconHtml}
             </div>
             <div class="system-card-badge">
               ${escapeHtml(sys.badge)}
@@ -301,6 +334,11 @@ function selectSystem(systemId, targetRoute = null) {
   const role = currentUser ? (currentUser.role || 'student') : 'student';
   if (sys.allowedRoles && !sys.allowedRoles.includes(role)) {
     alert('You do not have permission to access this system.');
+    return;
+  }
+
+  if (sys.externalUrl) {
+    window.location.href = sys.externalUrl;
     return;
   }
 

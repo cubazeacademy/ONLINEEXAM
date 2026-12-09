@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 64" width="280" height="64" fill="none" role="img" aria-label="CUET Learning Platform">
+  <defs>
+    <linearGradient id="cuetLogoGrad" x1="4" y1="4" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f766e"/>
+      <stop offset="55%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#312e81"/>
+    </linearGradient>
+    <linearGradient id="cuetSparkGrad" x1="22" y1="12" x2="42" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fde68a"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+    <linearGradient id="cuetWordGrad" x1="74" y1="12" x2="210" y2="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0d9488"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#cuetLogoGrad)"/>
+  <path d="M16 23.2C16 21.6 17.2 20.4 18.8 20.7C23.4 21.5 27.8 23.1 30.8 25.6V43.8C27.5 41.4 22.9 40.1 18.1 39.7C16.9 39.6 16 38.6 16 37.4V23.2Z" fill="#ffffff"/>
+  <path d="M48 23.2C48 21.6 46.8 20.4 45.2 20.7C40.6 21.5 36.2 23.1 33.2 25.6V43.8C36.5 41.4 41.1 40.1 45.9 39.7C47.1 39.6 48 38.6 48 37.4V23.2Z" fill="#dbeafe"/>
+  <path d="M32 12L34.5 17.4L39.9 19.8L34.5 22.2L32 27.6L29.5 22.2L24.1 19.8L29.5 17.4L32 12Z" fill="url(#cuetSparkGrad)"/>
+  <text x="74" y="31" font-family="Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="22" font-weight="800" letter-spacing="0.04em" fill="url(#cuetWordGrad)">CUET</text>
+  <rect x="142" y="15" width="46" height="17" rx="5" fill="#0ea5e9" fill-opacity="0.18"/>
+  <text x="165" y="27" text-anchor="middle" font-family="Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="10" font-weight="700" letter-spacing="0.08em" fill="#0284c7">PREP</text>
+  <text x="74" y="49" font-family="Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12.5" font-weight="600" letter-spacing="0.02em" fill="#64748b">Learning Platform</text>
+</svg>

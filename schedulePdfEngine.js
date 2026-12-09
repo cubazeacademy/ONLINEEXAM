@@ -701,39 +701,42 @@ async function generateVenueBasedSchedulePdf(programmes, options = {}) {
   return await doc.save();
 }
 
+const { createLruBufferCache } = require('./lib/cache');
+
 /**
- * In-memory store for generated PDFs (essential for serverless environments like Vercel)
+ * Memory-bounded LRU store for generated PDFs (prevents OOM while supporting serverless streaming)
  */
-const pdfStore = new Map();
+const pdfStore = createLruBufferCache(25, 48 * 1024 * 1024);
 
 function storePdf(fileName, buffer) {
-  pdfStore.set(fileName, buffer);
+  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+  pdfStore.set(fileName, buf);
 
-  // Attempt to save to disk if directory is writable
+  // Skip writing generated artifacts into public/ on Vercel serverless
+  if (process.env.VERCEL) return;
+
   try {
     const outDir = path.join(__dirname, 'public', 'uploads', 'generated_schedules');
     if (!fs.existsSync(outDir)) {
       fs.mkdirSync(outDir, { recursive: true });
     }
-    fs.writeFileSync(path.join(outDir, fileName), buffer);
+    fs.writeFileSync(path.join(outDir, fileName), buf);
   } catch (e) {
-    // Read-only filesystem in serverless environments like Vercel
     try {
       const tmpDir = path.join(os.tmpdir(), 'generated_schedules');
       if (!fs.existsSync(tmpDir)) {
         fs.mkdirSync(tmpDir, { recursive: true });
       }
-      fs.writeFileSync(path.join(tmpDir, fileName), buffer);
+      fs.writeFileSync(path.join(tmpDir, fileName), buf);
     } catch (tmpErr) {
-      // In-memory pdfStore will serve the file
+      // Bounded pdfStore will serve the file
     }
   }
 }
 
 function getPdfBuffer(fileName) {
-  if (pdfStore.has(fileName)) {
-    return pdfStore.get(fileName);
-  }
+  const cached = pdfStore.get(fileName);
+  if (cached) return cached;
   try {
     const p1 = path.join(__dirname, 'public', 'uploads', 'generated_schedules', fileName);
     if (fs.existsSync(p1)) return fs.readFileSync(p1);

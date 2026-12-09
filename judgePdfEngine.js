@@ -109,33 +109,51 @@ const DEFAULT_RULES = [
 ];
 
 /**
- * Loads and embeds fonts and artwork into a PDFDocument
+ * Module-level cache of raw font and artwork buffers so repeated PDF generation
+ * does zero synchronous disk reads after first load.
+ */
+let cachedRawAssets = null;
+
+function getRawAssetBuffers() {
+  if (cachedRawAssets) return cachedRawAssets;
+
+  const readOpt = (relPath) => {
+    const p = getAssetPath(relPath);
+    try {
+      return fs.existsSync(p) ? fs.readFileSync(p) : null;
+    } catch (e) {
+      return null;
+    }
+  };
+
+  const cleanCoverBytes = readOpt('clean_cover_artwork.jpg') || readOpt('cover_artwork.jpg');
+
+  cachedRawAssets = {
+    fontHeadingBytes: readOpt('fonts/Cambria-Bold.ttf'),
+    fontBodyBytes: readOpt('fonts/Tahoma-Regular.ttf'),
+    fontBodyBoldBytes: readOpt('fonts/Tahoma-Bold.ttf') || readOpt('fonts/Arial-Bold.ttf'),
+    cleanCoverBytes,
+    borderBytes: readOpt('diamond_border.png'),
+    backCoverBytes: readOpt('back_cover_artwork.jpg')
+  };
+  return cachedRawAssets;
+}
+
+/**
+ * Loads and embeds cached fonts and artwork into a PDFDocument
  */
 async function loadAssets(pdfDoc) {
   pdfDoc.registerFontkit(fontkit);
-
-  // Fonts
-  const cambriaPath = getAssetPath('fonts/Cambria-Bold.ttf');
-  const tahomaPath = getAssetPath('fonts/Tahoma-Regular.ttf');
-  const tahomaBoldPath = getAssetPath('fonts/Tahoma-Bold.ttf');
-  const arialBoldPath = getAssetPath('fonts/Arial-Bold.ttf');
+  const raw = getRawAssetBuffers();
 
   let fontHeading = null;
   let fontBody = null;
   let fontBodyBold = null;
 
   try {
-    if (fs.existsSync(cambriaPath)) {
-      fontHeading = await pdfDoc.embedFont(fs.readFileSync(cambriaPath));
-    }
-    if (fs.existsSync(tahomaPath)) {
-      fontBody = await pdfDoc.embedFont(fs.readFileSync(tahomaPath));
-    }
-    if (fs.existsSync(tahomaBoldPath)) {
-      fontBodyBold = await pdfDoc.embedFont(fs.readFileSync(tahomaBoldPath));
-    } else if (fs.existsSync(arialBoldPath)) {
-      fontBodyBold = await pdfDoc.embedFont(fs.readFileSync(arialBoldPath));
-    }
+    if (raw.fontHeadingBytes) fontHeading = await pdfDoc.embedFont(raw.fontHeadingBytes);
+    if (raw.fontBodyBytes) fontBody = await pdfDoc.embedFont(raw.fontBodyBytes);
+    if (raw.fontBodyBoldBytes) fontBodyBold = await pdfDoc.embedFont(raw.fontBodyBoldBytes);
   } catch (err) {
     console.warn('Custom font load error, falling back:', err.message);
   }
@@ -145,29 +163,14 @@ async function loadAssets(pdfDoc) {
   if (!fontBody) fontBody = await pdfDoc.embedFont('Helvetica');
   if (!fontBodyBold) fontBodyBold = await pdfDoc.embedFont('Helvetica-Bold');
 
-  // Artwork
   let cleanCoverImg = null;
   let borderImg = null;
   let backCoverImg = null;
 
   try {
-    const cleanCoverPath = getAssetPath('clean_cover_artwork.jpg');
-    const origCoverPath = getAssetPath('cover_artwork.jpg');
-    const chosenCover = fs.existsSync(cleanCoverPath) ? cleanCoverPath : origCoverPath;
-
-    if (fs.existsSync(chosenCover)) {
-      cleanCoverImg = await pdfDoc.embedJpg(fs.readFileSync(chosenCover));
-    }
-
-    const borderPath = getAssetPath('diamond_border.png');
-    if (fs.existsSync(borderPath)) {
-      borderImg = await pdfDoc.embedPng(fs.readFileSync(borderPath));
-    }
-
-    const backCoverPath = getAssetPath('back_cover_artwork.jpg');
-    if (fs.existsSync(backCoverPath)) {
-      backCoverImg = await pdfDoc.embedJpg(fs.readFileSync(backCoverPath));
-    }
+    if (raw.cleanCoverBytes) cleanCoverImg = await pdfDoc.embedJpg(raw.cleanCoverBytes);
+    if (raw.borderBytes) borderImg = await pdfDoc.embedPng(raw.borderBytes);
+    if (raw.backCoverBytes) backCoverImg = await pdfDoc.embedJpg(raw.backCoverBytes);
   } catch (err) {
     console.warn('Artwork embedding error:', err.message);
   }

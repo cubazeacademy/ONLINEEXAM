@@ -3,6 +3,9 @@ const router = express.Router();
 const path = require('path');
 const fs = require('fs');
 const db = require('./db');
+const { requireRoles } = require('./lib/auth');
+
+router.use(requireRoles('admin', 'super_admin'));
 
 // Lazy-loaded helpers to ensure zero startup overhead or bundling failures
 function getParser() {
@@ -18,7 +21,7 @@ function getArchiver() {
 // Ensure upload and output directories exist if filesystem is writable
 const generatedDir = path.join(__dirname, 'public', 'uploads', 'generated_schedules');
 try {
-  if (!fs.existsSync(generatedDir)) fs.mkdirSync(generatedDir, { recursive: true });
+  if (!process.env.VERCEL && !fs.existsSync(generatedDir)) fs.mkdirSync(generatedDir, { recursive: true });
 } catch (e) {
   // Read-only filesystem in serverless environments like Vercel
 }
@@ -63,32 +66,37 @@ router.post('/parse-excel', async (req, res) => {
  */
 router.get('/dashboard-stats', async (req, res) => {
   try {
-    const totalProjectsRes = await db.query(`SELECT COUNT(*)::int as count FROM schedule_projects`);
-    const totalProgrammesRes = await db.query(`SELECT COUNT(*)::int as count FROM schedule_programmes`);
-    const totalPdfsRes = await db.query(`SELECT COUNT(*)::int as count FROM generated_schedule_pdfs`);
-
-    // Get unique pools and venues count from all programmes
-    const poolsRes = await db.query(`SELECT COUNT(DISTINCT pool)::int as count FROM schedule_programmes WHERE pool IS NOT NULL AND pool != ''`);
-    const venuesRes = await db.query(`SELECT COUNT(DISTINCT venue)::int as count FROM schedule_programmes WHERE venue IS NOT NULL AND venue != ''`);
-    const datesRes = await db.query(`SELECT COUNT(DISTINCT programme_date)::int as count FROM schedule_programmes WHERE programme_date IS NOT NULL AND programme_date != ''`);
-
-    // Recent projects
-    const recentProjectsRes = await db.query(`
-      SELECT p.*,
-        (SELECT COUNT(*)::int FROM schedule_programmes WHERE project_id = p.id) as programme_count
-      FROM schedule_projects p
-      ORDER BY p.updated_at DESC
-      LIMIT 5
-    `);
-
-    // Recent generated PDFs
-    const recentPdfsRes = await db.query(`
-      SELECT g.*, p.project_name
-      FROM generated_schedule_pdfs g
-      JOIN schedule_projects p ON g.project_id = p.id
-      ORDER BY g.created_at DESC
-      LIMIT 8
-    `);
+    const [
+      totalProjectsRes,
+      totalProgrammesRes,
+      totalPdfsRes,
+      poolsRes,
+      venuesRes,
+      datesRes,
+      recentProjectsRes,
+      recentPdfsRes
+    ] = await Promise.all([
+      db.query(`SELECT COUNT(*)::int as count FROM schedule_projects`),
+      db.query(`SELECT COUNT(*)::int as count FROM schedule_programmes`),
+      db.query(`SELECT COUNT(*)::int as count FROM generated_schedule_pdfs`),
+      db.query(`SELECT COUNT(DISTINCT pool)::int as count FROM schedule_programmes WHERE pool IS NOT NULL AND pool != ''`),
+      db.query(`SELECT COUNT(DISTINCT venue)::int as count FROM schedule_programmes WHERE venue IS NOT NULL AND venue != ''`),
+      db.query(`SELECT COUNT(DISTINCT programme_date)::int as count FROM schedule_programmes WHERE programme_date IS NOT NULL AND programme_date != ''`),
+      db.query(`
+        SELECT p.*,
+          (SELECT COUNT(*)::int FROM schedule_programmes WHERE project_id = p.id) as programme_count
+        FROM schedule_projects p
+        ORDER BY p.updated_at DESC
+        LIMIT 5
+      `),
+      db.query(`
+        SELECT g.*, p.project_name
+        FROM generated_schedule_pdfs g
+        JOIN schedule_projects p ON g.project_id = p.id
+        ORDER BY g.created_at DESC
+        LIMIT 8
+      `)
+    ]);
 
     res.json({
       success: true,
@@ -219,69 +227,82 @@ router.post('/projects', async (req, res) => {
       return res.status(400).json({ error: 'Project name is required.' });
     }
 
-    let pId = project_id ? parseInt(project_id, 10) : null;
+    const pId = await db.transaction(async (tx) => {
+      let activeId = project_id ? parseInt(project_id, 10) : null;
 
-    if (pId) {
-      // Update existing project
-      await db.query(`
-        UPDATE schedule_projects
-        SET project_name = $1, event_name = $2, uploaded_file_name = COALESCE($3, uploaded_file_name), updated_at = CURRENT_TIMESTAMP
-        WHERE id = $4
-      `, [project_name.trim(), event_name || 'SIBAQ\'26', uploaded_file_name || null, pId]);
-    } else {
-      // Create new project
-      const insertProj = await db.query(`
-        INSERT INTO schedule_projects (project_name, event_name, uploaded_file_name, created_by)
-        VALUES ($1, $2, $3, $4)
-        RETURNING id
-      `, [project_name.trim(), event_name || 'SIBAQ\'26', uploaded_file_name || 'Uploaded Schedule', user_id || null]);
-      pId = insertProj.rows[0].id;
-    }
+      if (activeId) {
+        await tx.query(`
+          UPDATE schedule_projects
+          SET project_name = $1, event_name = $2, uploaded_file_name = COALESCE($3, uploaded_file_name), updated_at = CURRENT_TIMESTAMP
+          WHERE id = $4
+        `, [project_name.trim(), event_name || 'SIBAQ\'26', uploaded_file_name || null, activeId]);
+      } else {
+        const insertProj = await tx.query(`
+          INSERT INTO schedule_projects (project_name, event_name, uploaded_file_name, created_by)
+          VALUES ($1, $2, $3, $4)
+          RETURNING id
+        `, [project_name.trim(), event_name || 'SIBAQ\'26', uploaded_file_name || 'Uploaded Schedule', user_id || null]);
+        activeId = insertProj.rows[0].id;
+      }
 
-    // Save or replace programmes if provided
-    if (Array.isArray(programmes)) {
-      await db.query(`DELETE FROM schedule_programmes WHERE project_id = $1`, [pId]);
+      if (Array.isArray(programmes)) {
+        await tx.query(`DELETE FROM schedule_programmes WHERE project_id = $1`, [activeId]);
 
-      for (let i = 0; i < programmes.length; i++) {
-        const p = programmes[i];
-        await db.query(`
-          INSERT INTO schedule_programmes (
-            project_id, serial_number, programme_date, starting_time, ending_time,
-            programme_code, pool, programme_name, category, venue, sort_order
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        const chunkSize = 150;
+        for (let i = 0; i < programmes.length; i += chunkSize) {
+          const chunk = programmes.slice(i, i + chunkSize);
+          const vals = [];
+          const params = [];
+          let idx = 1;
+
+          for (let j = 0; j < chunk.length; j++) {
+            const p = chunk[j];
+            const sortOrder = i + j;
+            vals.push(`($${idx}, $${idx + 1}, $${idx + 2}, $${idx + 3}, $${idx + 4}, $${idx + 5}, $${idx + 6}, $${idx + 7}, $${idx + 8}, $${idx + 9}, $${idx + 10})`);
+            params.push(
+              activeId,
+              String(p.serial_number || sortOrder + 1),
+              p.programme_date || '',
+              p.starting_time || '',
+              p.ending_time || '',
+              p.programme_code || '',
+              p.pool || 'POOL B',
+              p.programme_name || '',
+              p.category || '',
+              p.venue || 'Venue 1',
+              sortOrder
+            );
+            idx += 11;
+          }
+
+          await tx.query(`
+            INSERT INTO schedule_programmes (
+              project_id, serial_number, programme_date, starting_time, ending_time,
+              programme_code, pool, programme_name, category, venue, sort_order
+            ) VALUES ${vals.join(', ')}
+          `, params);
+        }
+      }
+
+      if (template_settings) {
+        await tx.query(`
+          INSERT INTO schedule_templates (
+            project_id, template_name, header_settings, table_settings, footer_settings, font_settings, layout_settings
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+          ON CONFLICT (id) DO NOTHING
         `, [
-          pId,
-          String(p.serial_number || i + 1),
-          p.programme_date || '',
-          p.starting_time || '',
-          p.ending_time || '',
-          p.programme_code || '',
-          p.pool || 'POOL B',
-          p.programme_name || '',
-          p.category || '',
-          p.venue || 'Venue 1',
-          i
+          activeId,
+          template_settings.template_name || 'SIBAQ Official Template',
+          JSON.stringify(template_settings.header_settings || {}),
+          JSON.stringify(template_settings.table_settings || {}),
+          JSON.stringify(template_settings.footer_settings || {}),
+          JSON.stringify(template_settings.font_settings || {}),
+          JSON.stringify(template_settings.layout_settings || {})
         ]);
       }
-    }
 
-    // Save template settings
-    if (template_settings) {
-      await db.query(`
-        INSERT INTO schedule_templates (
-          project_id, template_name, header_settings, table_settings, footer_settings, font_settings, layout_settings
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7)
-        ON CONFLICT (id) DO NOTHING
-      `, [
-        pId,
-        template_settings.template_name || 'SIBAQ Official Template',
-        JSON.stringify(template_settings.header_settings || {}),
-        JSON.stringify(template_settings.table_settings || {}),
-        JSON.stringify(template_settings.footer_settings || {}),
-        JSON.stringify(template_settings.font_settings || {}),
-        JSON.stringify(template_settings.layout_settings || {})
-      ]);
-    }
+      return activeId;
+    });
 
     res.json({
       success: true,
@@ -327,14 +348,12 @@ router.post('/generate-pdfs', async (req, res) => {
     });
 
     // If linked to a saved project, record generated PDFs in DB
-    if (project_id) {
+    if (project_id && generatedResults.length > 0) {
       const pId = parseInt(project_id, 10);
-      for (const item of generatedResults) {
-        await db.query(`
-          INSERT INTO generated_schedule_pdfs (project_id, pool, pdf_type, file_name, file_path)
-          VALUES ($1, $2, $3, $4, $5)
-        `, [pId, item.pool, item.pdfType, item.fileName, item.url]);
-      }
+      await Promise.all(generatedResults.map(item => db.query(`
+        INSERT INTO generated_schedule_pdfs (project_id, pool, pdf_type, file_name, file_path)
+        VALUES ($1, $2, $3, $4, $5)
+      `, [pId, item.pool, item.pdfType, item.fileName, item.url])));
     }
 
     res.json({

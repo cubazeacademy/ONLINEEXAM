@@ -76,15 +76,37 @@ async function ensureActiveProject() {
 }
 
 async function initJudgeSystem() {
-  try {
-    const projId = await ensureActiveProject();
-    if (projId) {
-      await loadProjectDetails(projId);
+  if (judgeState._initialized) return judgeState.currentProjectId;
+  if (judgeState._initPromise) return await judgeState._initPromise;
+
+  judgeState._initPromise = (async () => {
+    try {
+      const projId = await ensureActiveProject();
+      if (projId) {
+        await loadProjectDetails(projId);
+      }
+      setupDropzones();
+      renderGeneralRulesInputs();
+      judgeState._initialized = true;
+      return projId;
+    } catch (err) {
+      console.error('Failed to initialize Judge System:', err);
+      return null;
+    } finally {
+      judgeState._initPromise = null;
     }
-    setupDropzones();
-    renderGeneralRulesInputs();
-  } catch (err) {
-    console.error('Failed to initialize Judge System:', err);
+  })();
+
+  return await judgeState._initPromise;
+}
+
+async function onJudgeRouteEnter(tabId) {
+  await initJudgeSystem();
+  if (tabId === 'judge-step4') {
+    renderSelectedJudgeDossier();
+  } else if (tabId === 'judge-step2') {
+    renderConceptNotesTable();
+    updateCnFilterCounts();
   }
 }
 
@@ -662,6 +684,39 @@ function renderConceptNotesTable() {
   }).join('');
 }
 
+// Single Entry Editor (opens Arabic/Description modal filtered to the selected entry)
+function openSingleArabicEditor(id) {
+  const modal = document.getElementById('arabic-review-modal');
+  const container = document.getElementById('arabic-entries-list-container');
+  if (!modal || !container) return;
+
+  const entry = (judgeState.conceptNotes || []).find(e => String(e.id) === String(id));
+  if (!entry) {
+    openArabicReviewModal();
+    return;
+  }
+
+  const esc = window.escapeHtml || (s => String(s || ''));
+  container.innerHTML = `
+    <div style="background:#fff; border:1px solid #fed7aa; border-radius:12px; padding:16px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <span style="font-weight:800; color:#c2410c; font-size:1rem;">${esc(entry.code)}. ${esc(entry.name)}</span>
+        <span class="badge" style="background:#eff6ff; color:#1d4ed8; font-size:0.75rem;">${esc((entry.concept_type || 'GENERAL').toUpperCase())}</span>
+      </div>
+      <div style="margin-bottom:10px;">
+        <label style="font-size:0.8rem; font-weight:700; color:#4b5563;">Editable Portion / Concept Note Text:</label>
+        <textarea id="arabic-edit-${entry.id}" class="arabic-text-preview" style="width:100%; height:110px; resize:vertical;">${esc(entry.portion_text || entry.description || '')}</textarea>
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <button class="btn-judge-primary" onclick="judgeApp.saveArabicCorrection(${entry.id})" style="padding:6px 14px; font-size:0.8rem;">
+          <i class="fa-solid fa-check"></i> Save Changes
+        </button>
+      </div>
+    </div>
+  `;
+  modal.style.display = 'flex';
+}
+
 // Arabic Review Modal
 function openArabicReviewModal() {
   const modal = document.getElementById('arabic-review-modal');
@@ -1174,6 +1229,8 @@ window.judgeApp = {
   loadOfficialConceptNotes,
   setCnFilter,
   filterConceptNotesTable,
+  onJudgeRouteEnter,
+  openSingleArabicEditor,
   openArabicReviewModal,
   closeArabicReviewModal,
   saveArabicCorrection,
@@ -1189,11 +1246,4 @@ window.judgeApp = {
   removeRuleInput,
   saveTemplateSettings
 };
-
-// Auto-run on document ready
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initJudgeSystem);
-} else {
-  initJudgeSystem();
-}
 

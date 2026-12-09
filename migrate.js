@@ -456,7 +456,12 @@ async function runMigration() {
       `CREATE INDEX IF NOT EXISTS idx_ts_timetable_dept_class ON teacher_selection_timetable(department_id, class_name);`,
       `CREATE INDEX IF NOT EXISTS idx_users_role_dept_active ON users(role, department_id, is_active);`,
       `CREATE INDEX IF NOT EXISTS idx_dept_classes_dept_status ON department_classes(department_id, status);`,
-      `CREATE INDEX IF NOT EXISTS idx_ts_period_settings_dept_enabled ON teacher_selection_period_settings(department_id, is_enabled);`
+      `CREATE INDEX IF NOT EXISTS idx_ts_period_settings_dept_enabled ON teacher_selection_period_settings(department_id, is_enabled);`,
+      `CREATE INDEX IF NOT EXISTS idx_exams_status ON exams(status);`,
+      `CREATE INDEX IF NOT EXISTS idx_attempts_student_exam ON attempts(student_id, exam_id);`,
+      `CREATE INDEX IF NOT EXISTS idx_attempts_status_submit ON attempts(status, submit_time DESC);`,
+      `CREATE INDEX IF NOT EXISTS idx_questions_exam_id ON questions(exam_id);`,
+      `CREATE INDEX IF NOT EXISTS idx_users_lower_username ON users(LOWER(TRIM(username)));`
     ];
 
     for (const idxSql of indexes) {

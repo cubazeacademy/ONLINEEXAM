@@ -2,13 +2,17 @@
    EDUPULSE ONLINE EXAM SYSTEM - FULL CLIENT APPLICATION LOGIC
    ========================================================================== */
 
-// DYNAMIC API BASE URL (Handles Express port 3000, Live Server port 5500, file:// protocol, and production hosts like Vercel)
-const isFileProto = typeof window !== 'undefined' && window.location.protocol === 'file:';
-const isLocalhost = typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname);
-const API_BASE = (isFileProto || (isLocalhost && window.location.port && window.location.port !== '3000')) ? 'http://localhost:3000' : '';
-function apiUrl(path) {
-  return API_BASE + path;
-}
+// Use shared helpers from apiClient.js (with safe fallback)
+const apiUrl = window.apiUrl || ((path) => path);
+const escapeHtml = window.escapeHtml || ((str) => {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+});
 
 // ==========================================================================
 // CLIENT-SIDE SWR CACHE & REQUEST DEDUPLICATION (0ms Tab Navigation)
@@ -86,16 +90,6 @@ function showElement(elId) {
   if (el) el.classList.remove('hidden');
 }
 window.showElement = showElement;
-
-function escapeHtml(str) {
-  if (str === null || str === undefined) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
 window.escapeHtml = escapeHtml;
 
 // Fast Debounce Utility for table search/filter
@@ -399,23 +393,38 @@ let examState = {
   secondsRemaining: 0
 };
 
-// INITIALIZATION
+// INITIALIZATION & HASH NAVIGATION
 document.addEventListener('DOMContentLoaded', () => {
   initClock();
   checkPersistedSession();
   initLiveSync();
+
+  window.addEventListener('hashchange', () => {
+    if (!currentUser) return;
+    const rawHash = (window.location.hash || '').replace(/^#/, '').trim();
+    if (rawHash && document.getElementById(`view-${rawHash}`)) {
+      switchTab(rawHash, true);
+    }
+  });
 });
 
-// REAL-TIME AUTO-SYNC (Smooth In-Place Updates without Jerking/Flicker)
+// REAL-TIME AUTO-SYNC (Visibility-Aware, Throttled In-Place Updates)
 let liveSyncInterval = null;
 let isSyncing = false;
+const LIVE_SYNC_VIEWS = new Set([
+  'super-admin-override', 'admin-teaching-dashboard', 'admin-teaching-teachers',
+  'admin-teaching-reports', 'admin-teaching-timetable', 'admin-teaching-departments',
+  'admin-teaching-classes', 'admin-teaching-periods', 'admin-department-leaders',
+  'teacher-dashboard', 'teacher-subject-selection', 'teacher-my-selections',
+  'leader-dashboard', 'leader-observer-schedule', 'leader-today-overview'
+]);
 
 function initLiveSync() {
   if (liveSyncInterval) clearInterval(liveSyncInterval);
   liveSyncInterval = setInterval(async () => {
-    if (!currentUser || isSyncing) return;
-    
-    // Do not disrupt user if a modal or input is actively being edited
+    // Pause background polling when tab is hidden or user is logged out
+    if (!currentUser || isSyncing || document.hidden) return;
+
     const activeModal = document.querySelector('.modal-overlay:not(.hidden)');
     if (activeModal) return;
     const activeEl = document.activeElement;
@@ -426,6 +435,7 @@ function initLiveSync() {
     const activeView = document.querySelector('.tab-view:not(.hidden)');
     if (!activeView) return;
     const viewId = activeView.id ? activeView.id.replace('view-', '') : '';
+    if (!LIVE_SYNC_VIEWS.has(viewId)) return;
 
     try {
       isSyncing = true;
@@ -453,7 +463,7 @@ function initLiveSync() {
     } finally {
       isSyncing = false;
     }
-  }, 4000);
+  }, 12000);
 }
 
 // LIVE CLOCK IN HEADER
@@ -466,16 +476,60 @@ function initClock() {
   }, 1000);
 }
 
-// SESSION MANAGEMENT
-function checkPersistedSession() {
+function getRequestedHashRoute() {
+  const rawHash = (window.location.hash || '').replace(/^#/, '').trim();
+  if (!rawHash) return null;
+  return document.getElementById(`view-${rawHash}`) ? rawHash : null;
+}
+
+function isRouteAllowedForRole(tabId, role) {
+  if (!tabId) return false;
+  if (tabId === 'super-admin-override') return role === 'super_admin';
+  if (role === 'admin' || role === 'super_admin') {
+    return tabId === 'system-selection' ||
+      tabId.startsWith('admin-') ||
+      tabId.startsWith('schedule-') ||
+      tabId.startsWith('judge-') ||
+      tabId === 'super-admin-override';
+  }
+  if (role === 'teacher') return tabId.startsWith('teacher-');
+  if (role === 'department_leader') return tabId.startsWith('leader-');
+  return tabId.startsWith('student-');
+}
+
+// SESSION MANAGEMENT (SSO + Token Verification + Deep-Link Restore)
+async function checkPersistedSession() {
   const savedUser = localStorage.getItem('edupulse_user');
-  if (savedUser) {
-    try {
-      currentUser = JSON.parse(savedUser);
-      showPortalLayout();
-    } catch (e) {
+  const savedToken = localStorage.getItem('edupulse_token');
+  if (!savedUser || !savedToken) {
+    if (savedUser && !savedToken) {
+      // Upgrade legacy session cleanly by requiring fresh signed login
       localStorage.removeItem('edupulse_user');
     }
+    return;
+  }
+
+  const initialHashRoute = getRequestedHashRoute();
+  try {
+    currentUser = JSON.parse(savedUser);
+    showPortalLayout(initialHashRoute);
+
+    // Re-verify session token against server asynchronously without blocking initial render
+    const res = await fetch(apiUrl('/api/auth/session'));
+    if (res.ok) {
+      const data = await res.json();
+      if (data.valid && data.user) {
+        currentUser = data.user;
+        localStorage.setItem('edupulse_user', JSON.stringify(currentUser));
+      } else {
+        logout(true);
+      }
+    } else if (res.status === 401 || res.status === 403) {
+      logout(true);
+    }
+  } catch (e) {
+    localStorage.removeItem('edupulse_user');
+    localStorage.removeItem('edupulse_token');
   }
 }
 
@@ -519,7 +573,10 @@ async function handleLogin(e) {
 
     currentUser = data.user;
     localStorage.setItem('edupulse_user', JSON.stringify(currentUser));
-    showPortalLayout();
+    if (data.token) {
+      localStorage.setItem('edupulse_token', data.token);
+    }
+    showPortalLayout(getRequestedHashRoute());
   } catch (err) {
     errorEl.textContent = 'Server connection error. Please make sure backend is running.';
     errorEl.classList.remove('hidden');
@@ -527,7 +584,7 @@ async function handleLogin(e) {
 }
 
 // SHOW MAIN APP PORTAL
-function showPortalLayout() {
+function showPortalLayout(requestedRoute = null) {
   document.getElementById('login-screen').classList.add('hidden');
   document.getElementById('app-portal').classList.remove('hidden');
 
@@ -582,6 +639,7 @@ function showPortalLayout() {
   if (navStudent) navStudent.classList.add('hidden');
   if (navLeader) navLeader.classList.add('hidden');
 
+  let defaultRoute = 'student-dashboard';
   if (role === 'super_admin' || role === 'admin') {
     if (navAdmin) navAdmin.classList.remove('hidden');
     if (role === 'super_admin') {
@@ -590,30 +648,46 @@ function showPortalLayout() {
       document.querySelectorAll('.sa-only-nav').forEach(el => el.classList.add('hidden'));
     }
     renderSystemSelectionCards();
-    switchTab('system-selection');
+    defaultRoute = 'system-selection';
   } else if (role === 'teacher') {
     document.querySelectorAll('.sa-only-nav').forEach(el => el.classList.add('hidden'));
     if (navTeacher) navTeacher.classList.remove('hidden');
-    switchTab('teacher-dashboard');
+    defaultRoute = 'teacher-dashboard';
   } else if (role === 'department_leader') {
     document.querySelectorAll('.sa-only-nav').forEach(el => el.classList.add('hidden'));
     if (navLeader) navLeader.classList.remove('hidden');
-    switchTab('leader-dashboard');
+    defaultRoute = 'leader-dashboard';
   } else {
     document.querySelectorAll('.sa-only-nav').forEach(el => el.classList.add('hidden'));
     if (navStudent) navStudent.classList.remove('hidden');
-    switchTab('student-dashboard');
+    defaultRoute = 'student-dashboard';
   }
+
+  const targetRoute = (requestedRoute && isRouteAllowedForRole(requestedRoute, role))
+    ? requestedRoute
+    : defaultRoute;
+  switchTab(targetRoute);
 }
 
-function logout() {
+function logout(silent = false) {
   currentUser = null;
   currentSystemId = null;
+  isSyncing = false;
+  clearClientCache();
   localStorage.removeItem('edupulse_user');
-  document.getElementById('app-portal').classList.add('hidden');
-  document.getElementById('login-screen').classList.remove('hidden');
-  document.getElementById('login-form').reset();
+  localStorage.removeItem('edupulse_token');
+  localStorage.removeItem('jg_current_project_id');
+  if (window.location.hash) {
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+  }
+  const portalEl = document.getElementById('app-portal');
+  const loginEl = document.getElementById('login-screen');
+  const formEl = document.getElementById('login-form');
+  if (portalEl) portalEl.classList.add('hidden');
+  if (loginEl) loginEl.classList.remove('hidden');
+  if (formEl && !silent) formEl.reset();
 }
+window.logout = logout;
 
 function toggleSidebar() {
   const sidebar = document.querySelector('.sidebar');
@@ -622,8 +696,8 @@ function toggleSidebar() {
   if (overlay) overlay.classList.toggle('active');
 }
 
-// SPA TAB SWITCHER
-function switchTab(tabId) {
+// SPA TAB SWITCHER (With Role Guards, URL Hash Sync & Lazy System Activation)
+function switchTab(tabId, skipHashSync = false) {
   // Close mobile sidebar if open
   const sidebar = document.querySelector('.sidebar');
   const overlay = document.getElementById('sidebar-overlay');
@@ -634,11 +708,20 @@ function switchTab(tabId) {
   const role = currentUser ? (currentUser.role || 'student') : 'student';
   const isAdminOrSuper = (role === 'admin' || role === 'super_admin');
 
-  // Super admin override route guard
-  if (tabId === 'super-admin-override' && role !== 'super_admin') {
-    alert('Access restricted to Super Administrators only.');
-    switchTab(isAdminOrSuper ? 'system-selection' : 'teacher-dashboard');
+  if (!isRouteAllowedForRole(tabId, role)) {
+    const fallback = isAdminOrSuper ? 'system-selection' : (role === 'teacher' ? 'teacher-dashboard' : (role === 'department_leader' ? 'leader-dashboard' : 'student-dashboard'));
+    if (tabId === 'super-admin-override') {
+      alert('Access restricted to Super Administrators only.');
+    }
+    if (tabId !== fallback) {
+      switchTab(fallback);
+    }
     return;
+  }
+
+  // Keep browser hash in sync without triggering infinite hashchange loop
+  if (!skipHashSync && window.location.hash !== `#${tabId}`) {
+    history.replaceState(null, '', `#${tabId}`);
   }
 
   // System category detection
@@ -857,7 +940,14 @@ function switchTab(tabId) {
     'schedule-preview': 'Live PDF Schedule Preview',
     'schedule-generated': 'Generated PDF Schedules',
     'schedule-projects': 'Saved Schedule Projects',
-    'schedule-settings': 'Template & System Settings'
+    'schedule-settings': 'Template & System Settings',
+    'judge-guidelines-dashboard': 'Judge Guideline PDF Generator',
+    'judge-step1': 'Judge Guidelines — Step 1: Upload Roster',
+    'judge-step2': 'Judge Guidelines — Step 2: Concept Notes',
+    'judge-step3': 'Judge Guidelines — Step 3: Time Schedule',
+    'judge-step4': 'Judge Guidelines — Step 4: Cross-Validate & Review',
+    'judge-step5': 'Judge Guidelines — Step 5: Generate & Download PDFs',
+    'judge-template-settings': 'Judge Guidelines — Template & Rules Settings'
   };
 
   if (tabId === 'super-admin-override') {
@@ -902,6 +992,11 @@ function switchTab(tabId) {
   if (tabId === 'schedule-preview') { if (window.renderSchedulePdfPreview) renderSchedulePdfPreview(); }
   if (tabId === 'schedule-generated') { if (window.loadScheduleGeneratedPdfs) loadScheduleGeneratedPdfs(); }
   if (tabId === 'schedule-projects') { if (window.loadScheduleProjects) loadScheduleProjects(); }
+
+  // Judge Guideline PDF Generator Views (Lazy initialization — zero load unless accessed)
+  if (tabId.startsWith('judge-') && window.judgeApp && typeof window.judgeApp.onJudgeRouteEnter === 'function') {
+    window.judgeApp.onJudgeRouteEnter(tabId);
+  }
 
   // Leader Portal Views
   if (tabId === 'leader-dashboard') loadLeaderDashboard();
@@ -953,13 +1048,13 @@ async function loadAdminDashboard() {
       return;
     }
 
-    data.recentAttempts.forEach(row => {
+    tbody.innerHTML = data.recentAttempts.map(row => {
       const dateStr = row.submit_time ? new Date(row.submit_time).toLocaleString() : 'N/A';
       const statusBadge = row.passed === 1
         ? '<span class="badge badge-success"><i class="fa-solid fa-check"></i> PASS</span>'
         : '<span class="badge badge-danger"><i class="fa-solid fa-xmark"></i> FAIL</span>';
 
-      tbody.innerHTML += `
+      return `
         <tr>
           <td>${escapeHtml(row.student_name)}</td>
           <td>${escapeHtml(row.exam_title)}</td>
@@ -969,7 +1064,7 @@ async function loadAdminDashboard() {
           <td>${dateStr}</td>
         </tr>
       `;
-    });
+    }).join('');
   } catch (err) {
     console.error('Error loading admin dashboard:', err);
   }
@@ -995,20 +1090,15 @@ async function loadClasses() {
   const filterSelect = document.getElementById('filter-student-class');
   if (filterSelect) {
     const curr = filterSelect.value;
-    filterSelect.innerHTML = '<option value="">All Classes</option>';
-    allClassesList.forEach(c => {
-      filterSelect.innerHTML += `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`;
-    });
+    filterSelect.innerHTML = '<option value="">All Classes</option>' +
+      allClassesList.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
     filterSelect.value = curr || '';
   }
 
   // Populate datalists
   const datalist = document.getElementById('classes-datalist');
   if (datalist) {
-    datalist.innerHTML = '';
-    allClassesList.forEach(c => {
-      datalist.innerHTML += `<option value="${escapeHtml(c)}"></option>`;
-    });
+    datalist.innerHTML = allClassesList.map(c => `<option value="${escapeHtml(c)}"></option>`).join('');
   }
 }
 
@@ -1183,8 +1273,7 @@ async function loadClassesTable() {
       return;
     }
 
-    data.forEach((c, idx) => {
-      tbody.innerHTML += `
+    tbody.innerHTML = data.map((c, idx) => `
         <tr>
           <td style="text-align: center; width: 40px;">
             <input type="checkbox" class="class-select-chk" value="${escapeHtml(c.name)}" onchange="updateClassSelection()" ${selectedClassNames.has(c.name) ? 'checked' : ''}>
@@ -1219,8 +1308,7 @@ async function loadClassesTable() {
             </div>
           </td>
         </tr>
-      `;
-    });
+    `).join('');
   } catch (err) {
     console.error('Error loading classes table:', err);
   }
@@ -1388,10 +1476,10 @@ async function loadStudents() {
       return;
     }
 
-    students.forEach(s => {
-      const avgScore = s.avg_score !== null ? `${s.avg_score.toFixed(1)}%` : 'N/A';
+    tbody.innerHTML = students.map(s => {
+      const avgScore = s.avg_score !== null ? `${Number(s.avg_score).toFixed(1)}%` : 'N/A';
       const className = s.class_name || 'General';
-      tbody.innerHTML += `
+      return `
         <tr>
           <td style="text-align: center; width: 40px;"><input type="checkbox" class="student-select-chk" value="${s.id}" onchange="updateStudentSelection()"></td>
           <td><span class="lms-code-badge">${escapeHtml(s.roll_no || '-')}</span></td>
@@ -1420,7 +1508,7 @@ async function loadStudents() {
           </td>
         </tr>
       `;
-    });
+    }).join('');
   } catch (err) {
     console.error('Error loading students:', err);
   }
@@ -1633,19 +1721,19 @@ async function loadExams() {
       return;
     }
 
-    exams.forEach(exam => {
-      const statusBadges = {
-        draft: '<span class="badge badge-secondary"><i class="fa-solid fa-file"></i> Draft</span>',
-        published: '<span class="badge badge-success"><i class="fa-solid fa-globe"></i> Published</span>',
-        active: '<span class="badge badge-info"><i class="fa-solid fa-bolt"></i> Active</span>',
-        stopped: '<span class="badge badge-danger"><i class="fa-solid fa-hand"></i> Stopped</span>'
-      };
+    const statusBadges = {
+      draft: '<span class="badge badge-secondary"><i class="fa-solid fa-file"></i> Draft</span>',
+      published: '<span class="badge badge-success"><i class="fa-solid fa-globe"></i> Published</span>',
+      active: '<span class="badge badge-info"><i class="fa-solid fa-bolt"></i> Active</span>',
+      stopped: '<span class="badge badge-danger"><i class="fa-solid fa-hand"></i> Stopped</span>'
+    };
 
+    grid.innerHTML = exams.map(exam => {
       const resultsToggleBtn = exam.show_results === 1
         ? `<button class="btn btn-sm btn-outline text-success" onclick="toggleExamResultsPrompt(${exam.id})" title="Results Visible to Students (Click to Hide)"><i class="fa-solid fa-eye"></i> Results: Visible</button>`
         : `<button class="btn btn-sm btn-outline text-amber" onclick="toggleExamResultsPrompt(${exam.id})" title="Results Hidden from Students (Click to Publish)"><i class="fa-solid fa-eye-slash"></i> Results: Hidden</button>`;
 
-      grid.innerHTML += `
+      return `
         <div class="exam-card">
           <div>
             <div class="exam-card-header">
@@ -1683,7 +1771,7 @@ async function loadExams() {
           </div>
         </div>
       `;
-    });
+    }).join('');
   } catch (err) {
     console.error('Error loading exams:', err);
   }
@@ -1721,9 +1809,9 @@ function previewExamModalCSV(event) {
       const tbody = document.getElementById('table-exam-modal-csv-preview');
       tbody.innerHTML = '';
 
-      rows.forEach(q => {
+      tbody.innerHTML = rows.map(q => {
         const correct = (q.correct_option || q.answer || 'A').toUpperCase();
-        tbody.innerHTML += `
+        return `
           <tr>
             <td><strong>${escapeHtml(q.question_text || q.question || '-')}</strong></td>
             <td style="font-size:0.75rem;">A: ${escapeHtml(q.option_a || '')} | B: ${escapeHtml(q.option_b || '')}</td>
@@ -1731,7 +1819,7 @@ function previewExamModalCSV(event) {
             <td><strong>${q.marks || 5} Marks</strong></td>
           </tr>
         `;
-      });
+      }).join('');
 
       document.getElementById('exam-modal-csv-preview').classList.remove('hidden');
     } catch (err) {
@@ -1978,19 +2066,13 @@ async function deleteExam(id) {
 // 4. ADMIN QUESTIONS MANAGEMENT
 async function loadExamDropdownOptions() {
   try {
-    const res = await fetch(apiUrl('/api/admin/exams'));
-    const exams = await res.json();
+    const exams = await fetchJsonWithCache('/api/admin/exams', 10000);
+    const optionsHtml = exams.map(e => `<option value="${e.id}">${escapeHtml(e.title)}</option>`).join('');
 
     const filterSelect = document.getElementById('filter-question-exam');
     const formSelect = document.getElementById('question-exam-id');
-
-    filterSelect.innerHTML = '<option value="">-- Select Exam to Manage Questions --</option>';
-    formSelect.innerHTML = '<option value="">-- Select Exam --</option>';
-
-    exams.forEach(e => {
-      filterSelect.innerHTML += `<option value="${e.id}">${escapeHtml(e.title)}</option>`;
-      formSelect.innerHTML += `<option value="${e.id}">${escapeHtml(e.title)}</option>`;
-    });
+    if (filterSelect) filterSelect.innerHTML = '<option value="">-- Select Exam to Manage Questions --</option>' + optionsHtml;
+    if (formSelect) formSelect.innerHTML = '<option value="">-- Select Exam --</option>' + optionsHtml;
   } catch (e) { }
 }
 
@@ -2318,17 +2400,15 @@ async function deleteQuestion(id) {
 // 5. ADMIN RESULTS & CSV EXPORT
 async function loadExamFilterDropdownOptions() {
   try {
-    const res = await fetch(apiUrl('/api/admin/exams'));
-    const exams = await res.json();
+    const exams = await fetchJsonWithCache('/api/admin/exams', 10000);
     const filterSelect = document.getElementById('filter-result-exam');
-    filterSelect.innerHTML = '<option value="">-- Select Exam --</option>';
-    exams.forEach(e => {
-      filterSelect.innerHTML += `<option value="${e.id}">${escapeHtml(e.title)}</option>`;
-    });
+    if (filterSelect) {
+      filterSelect.innerHTML = '<option value="">-- Select Exam --</option>' +
+        exams.map(e => `<option value="${e.id}">${escapeHtml(e.title)}</option>`).join('');
 
-    // Auto-select the first exam by default if available so results are strictly exam-based
-    if (exams && exams.length > 0 && !filterSelect.value) {
-      filterSelect.value = exams[0].id;
+      if (exams && exams.length > 0 && !filterSelect.value) {
+        filterSelect.value = exams[0].id;
+      }
     }
     loadAdminResults();
   } catch (e) { }
@@ -2377,7 +2457,7 @@ async function loadAdminResults() {
       return;
     }
 
-    results.forEach(r => {
+    tbody.innerHTML = results.map(r => {
       const statusBadge = r.passed === 1
         ? '<span class="lms-status-pill lms-status-pass"><i class="fa-regular fa-circle-check"></i> Passed</span>'
         : '<span class="lms-status-pill lms-status-fail"><i class="fa-regular fa-circle-xmark"></i> Failed</span>';
@@ -2386,7 +2466,7 @@ async function loadAdminResults() {
       const dateFormatted = dateObj ? dateObj.toLocaleDateString('en-GB') : 'N/A';
       const timeFormatted = dateObj ? dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
 
-      tbody.innerHTML += `
+      return `
         <tr>
           <td style="text-align: center; width: 40px;"><input type="checkbox" class="result-select-chk" value="${r.id}" onchange="updateResultSelection()"></td>
           <td style="white-space: nowrap;">
@@ -2419,7 +2499,7 @@ async function loadAdminResults() {
           </td>
         </tr>
       `;
-    });
+    }).join('');
   } catch (err) {
     console.error('Error loading admin results:', err);
   }
@@ -3053,7 +3133,7 @@ async function loadStudentResults() {
       return;
     }
 
-    results.forEach(r => {
+    tbody.innerHTML = results.map(r => {
       const isVisible = r.show_results === 1;
       const statusBadge = isVisible
         ? (r.passed === 1 ? '<span class="badge badge-success"><i class="fa-solid fa-check"></i> PASS</span>' : '<span class="badge badge-danger"><i class="fa-solid fa-xmark"></i> FAIL</span>')
@@ -3069,7 +3149,7 @@ async function loadStudentResults() {
         ? `<button class="btn btn-sm btn-outline" onclick="viewAttemptScorecard(${r.id})"><i class="fa-solid fa-file-lines"></i> View Scorecard</button>`
         : `<button class="btn btn-sm btn-disabled" disabled style="opacity:0.8; cursor:not-allowed; background:#f0fdf4; color:#15803d; border:1px solid #bbf7d0;"><i class="fa-solid fa-user-check"></i> Attended (Result Pending)</button>`;
 
-      tbody.innerHTML += `
+      return `
         <tr>
           <td><strong>${escapeHtml(r.exam_title)}</strong></td>
           <td>${correctDisplay}</td>
@@ -3081,14 +3161,14 @@ async function loadStudentResults() {
           <td class="text-right">${actionButton}</td>
         </tr>
       `;
-    });
+    }).join('');
   } catch (err) {
     console.error('Error loading student results:', err);
   }
 }
 
 async function viewAttemptScorecard(attemptId) {
-  const isAdmin = currentUser && currentUser.role === 'admin';
+  const isAdmin = currentUser && (currentUser.role === 'admin' || currentUser.role === 'super_admin');
   try {
     const res = await fetch(apiUrl(`/api/student/attempts/${attemptId}/result?is_admin=${isAdmin}`));
     const data = await res.json();
@@ -3246,29 +3326,6 @@ async function saveStudentProfile(e) {
   }
 }
 
-
-/* ==========================================================================
-   MODAL UTILITIES & HTML ESCAPING
-   ========================================================================== */
-function openModal(id) {
-  const modal = document.getElementById(id);
-  if (modal) modal.classList.remove('hidden');
-}
-
-function closeModal(id) {
-  const modal = document.getElementById(id);
-  if (modal) modal.classList.add('hidden');
-}
-
-function escapeHtml(str) {
-  if (!str) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
 
 /* ==========================================================================
    CSV PARSER & BULK IMPORT LOGIC

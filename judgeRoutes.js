@@ -9,9 +9,15 @@ const router = express.Router();
 const path = require('path');
 const fs = require('fs');
 const db = require('./db');
+const { createLruBufferCache } = require('./lib/cache');
+const { requireRoles } = require('./lib/auth');
 
-// In-memory cache for fast PDF serving (Vercel-friendly, 0ms disk dependency)
-const pdfBufferCache = new Map();
+router.use(requireRoles('admin', 'super_admin'));
+
+// Bounded LRU cache for fast PDF serving (prevents unbounded memory growth in serverless)
+const pdfBufferCache = createLruBufferCache(35, 80 * 1024 * 1024);
+const seedingPromises = new Map();
+const LIGHTWEIGHT_CN_COLUMNS = 'id, project_id, code, name, portion_text, description, category, time_allowed, skill, candidates, extra_lines, has_arabic, arabic_verified, concept_type';
 
 // Helper to get parsers and engines cleanly
 function getExcelParser() {
@@ -122,58 +128,64 @@ function buildConceptNotesMap(conceptNotes) {
  * Auto-seeds or reloads all 522 official Darul Huda Sibaq'26 concept notes from bundled master JSON
  */
 async function seedOfficialConceptNotes(projectId) {
-  const jsonPath = path.join(__dirname, 'data', 'sibaq26_master_concept_notes.json');
-  if (!fs.existsSync(jsonPath)) return 0;
-  const masterNotes = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
-
-  try {
-    await db.query('DELETE FROM jg_concept_notes WHERE project_id = $1', [projectId]);
-  } catch (e) {
-    console.warn('Could not clear jg_concept_notes before seeding:', e.message);
+  if (seedingPromises.has(projectId)) {
+    return await seedingPromises.get(projectId);
   }
 
-  const chunkSize = 50;
-  for (let i = 0; i < masterNotes.length; i += chunkSize) {
-    const chunk = masterNotes.slice(i, i + chunkSize);
-    const valueClauses = [];
-    const params = [];
-    let pIdx = 1;
+  const runSeed = (async () => {
+    const jsonPath = path.join(__dirname, 'data', 'sibaq26_master_concept_notes.json');
+    if (!fs.existsSync(jsonPath)) return 0;
+    const masterNotes = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
 
-    for (const e of chunk) {
-      valueClauses.push(`($${pIdx}, $${pIdx+1}, $${pIdx+2}, $${pIdx+3}, $${pIdx+4}, $${pIdx+5}, $${pIdx+6}, $${pIdx+7}, $${pIdx+8}, $${pIdx+9}, $${pIdx+10}, $${pIdx+11}, $${pIdx+12}, $${pIdx+13})`);
-      params.push(
-        projectId,
-        e.code,
-        e.name,
-        e.description || '',
-        e.portion_text || '',
-        e.category || '',
-        e.time_allowed || '',
-        e.skill || '',
-        e.candidates || '',
-        JSON.stringify(e.extra_lines || []),
-        Boolean(e.has_arabic),
-        Boolean(e.arabic_verified),
-        e.raw_text || '',
-        (e.concept_type || 'GENERAL').toUpperCase()
-      );
-      pIdx += 14;
-    }
+    await db.transaction(async (tx) => {
+      await tx.query('DELETE FROM jg_concept_notes WHERE project_id = $1', [projectId]);
 
-    try {
-      await db.query(`
-        INSERT INTO jg_concept_notes (
-          project_id, code, name, description, portion_text,
-          category, time_allowed, skill, candidates, extra_lines,
-          has_arabic, arabic_verified, raw_text, concept_type
-        ) VALUES ${valueClauses.join(', ')}
-      `, params);
-    } catch (insertErr) {
-      console.warn('Batch insert chunk error during seed:', insertErr.message);
-    }
-  }
+      const chunkSize = 75;
+      for (let i = 0; i < masterNotes.length; i += chunkSize) {
+        const chunk = masterNotes.slice(i, i + chunkSize);
+        const valueClauses = [];
+        const params = [];
+        let pIdx = 1;
 
-  return masterNotes.length;
+        for (const e of chunk) {
+          valueClauses.push(`($${pIdx}, $${pIdx+1}, $${pIdx+2}, $${pIdx+3}, $${pIdx+4}, $${pIdx+5}, $${pIdx+6}, $${pIdx+7}, $${pIdx+8}, $${pIdx+9}, $${pIdx+10}, $${pIdx+11}, $${pIdx+12}, $${pIdx+13})`);
+          params.push(
+            projectId,
+            e.code,
+            e.name,
+            e.description || '',
+            e.portion_text || '',
+            e.category || '',
+            e.time_allowed || '',
+            e.skill || '',
+            e.candidates || '',
+            JSON.stringify(e.extra_lines || []),
+            Boolean(e.has_arabic),
+            Boolean(e.arabic_verified),
+            e.raw_text || '',
+            (e.concept_type || 'GENERAL').toUpperCase()
+          );
+          pIdx += 14;
+        }
+
+        await tx.query(`
+          INSERT INTO jg_concept_notes (
+            project_id, code, name, description, portion_text,
+            category, time_allowed, skill, candidates, extra_lines,
+            has_arabic, arabic_verified, raw_text, concept_type
+          ) VALUES ${valueClauses.join(', ')}
+        `, params);
+      }
+    });
+
+    pdfBufferCache.clear();
+    return masterNotes.length;
+  })().finally(() => {
+    seedingPromises.delete(projectId);
+  });
+
+  seedingPromises.set(projectId, runSeed);
+  return await runSeed;
 }
 
 function formatJudgeRecord(row) {
@@ -298,22 +310,24 @@ router.get('/projects/:id', async (req, res) => {
       return res.status(404).json({ error: 'Project not found.' });
     }
 
-    const rawJudges = await db.all('SELECT * FROM jg_judges WHERE project_id = $1 ORDER BY id ASC', [projectId]);
-    const judges = (rawJudges || []).map(formatJudgeRecord);
-    let conceptNotes = await db.all('SELECT * FROM jg_concept_notes WHERE project_id = $1 ORDER BY code ASC', [projectId]);
+    let [rawJudges, conceptNotes, schedule, template] = await Promise.all([
+      db.all('SELECT * FROM jg_judges WHERE project_id = $1 ORDER BY id ASC', [projectId]),
+      db.all(`SELECT ${LIGHTWEIGHT_CN_COLUMNS} FROM jg_concept_notes WHERE project_id = $1 ORDER BY code ASC`, [projectId]),
+      db.all('SELECT * FROM jg_schedule WHERE project_id = $1 ORDER BY id ASC', [projectId]),
+      db.get('SELECT * FROM jg_templates WHERE project_id = $1 LIMIT 1', [projectId])
+    ]);
 
     // Auto-seed all 522 official Darul Huda Sibāq'26 concept notes if none exist yet
     if (!conceptNotes || conceptNotes.length === 0) {
       try {
         await seedOfficialConceptNotes(projectId);
-        conceptNotes = await db.all('SELECT * FROM jg_concept_notes WHERE project_id = $1 ORDER BY code ASC', [projectId]);
+        conceptNotes = await db.all(`SELECT ${LIGHTWEIGHT_CN_COLUMNS} FROM jg_concept_notes WHERE project_id = $1 ORDER BY code ASC`, [projectId]);
       } catch (seedErr) {
         console.warn('Auto-seed concept notes warning:', seedErr.message);
       }
     }
 
-    const schedule = await db.all('SELECT * FROM jg_schedule WHERE project_id = $1 ORDER BY id ASC', [projectId]);
-    const template = await db.get('SELECT * FROM jg_templates WHERE project_id = $1 LIMIT 1', [projectId]);
+    const judges = (rawJudges || []).map(formatJudgeRecord);
 
     res.json({
       success: true,
@@ -332,7 +346,7 @@ router.get('/projects/:id', async (req, res) => {
 
 /**
  * 4. POST /api/judge-guidelines/upload-judges
- * Upload Excel/PDF roster of judges
+ * Upload Excel/PDF roster of judges (transactional & batched)
  */
 router.post('/upload-judges', async (req, res) => {
   try {
@@ -350,42 +364,40 @@ router.post('/upload-judges', async (req, res) => {
 
     await ensureJudgeSchema();
 
-    // Clear previous judges for this project
-    await db.query('DELETE FROM jg_judges WHERE project_id = $1', [project_id]);
+    await db.transaction(async (tx) => {
+      await tx.query('DELETE FROM jg_judges WHERE project_id = $1', [project_id]);
 
-    // Insert new judges with resilient column mapping
-    for (const j of result.judges) {
-      const teamsVal = j.teams_blocks || j.teams || '';
-      try {
-        await db.query(`
+      const chunkSize = 50;
+      for (let i = 0; i < result.judges.length; i += chunkSize) {
+        const chunk = result.judges.slice(i, i + chunkSize);
+        const vals = [];
+        const params = [];
+        let pIdx = 1;
+
+        for (const j of chunk) {
+          const teamsVal = j.teams_blocks || j.teams || '';
+          vals.push(`($${pIdx}, $${pIdx+1}, $${pIdx+2}, $${pIdx+3}, $${pIdx+4}, $${pIdx+5}, $${pIdx+6}, $${pIdx+7})`);
+          params.push(
+            project_id,
+            j.judge_no,
+            j.judge_name,
+            teamsVal,
+            j.total_hours || '',
+            j.assigned_codes || [],
+            JSON.stringify(j.assigned_programmes || []),
+            JSON.stringify({ raw: j })
+          );
+          pIdx += 8;
+        }
+
+        await tx.query(`
           INSERT INTO jg_judges (project_id, judge_no, judge_name, teams_blocks, total_hours, assigned_codes, assigned_programmes, metadata)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-        `, [
-          project_id,
-          j.judge_no,
-          j.judge_name,
-          teamsVal,
-          j.total_hours || '',
-          j.assigned_codes || [],
-          JSON.stringify(j.assigned_programmes || []),
-          JSON.stringify({ raw: j })
-        ]);
-      } catch (insertErr) {
-        // Fallback for strict initial schema without JSONB columns
-        await db.query(`
-          INSERT INTO jg_judges (project_id, judge_no, judge_name, teams_blocks, total_hours, assigned_codes)
-          VALUES ($1, $2, $3, $4, $5, $6)
-        `, [
-          project_id,
-          j.judge_no,
-          j.judge_name,
-          teamsVal,
-          j.total_hours || '',
-          j.assigned_codes || []
-        ]);
+          VALUES ${vals.join(', ')}
+        `, params);
       }
-    }
+    });
 
+    pdfBufferCache.clear();
     const rawJudges = await db.all('SELECT * FROM jg_judges WHERE project_id = $1 ORDER BY id ASC', [project_id]);
     const savedJudges = rawJudges.map(formatJudgeRecord);
 
@@ -413,6 +425,7 @@ router.post('/clear-judges', async (req, res) => {
     } catch (dbErr) {
       console.warn('Database offline/paused while clearing judges:', dbErr.message);
     }
+    pdfBufferCache.clear();
     res.json({ success: true, message: 'All judges removed successfully.' });
   } catch (err) {
     console.error('Error clearing judges:', err);
@@ -432,6 +445,7 @@ router.post('/clear-concept-notes', async (req, res) => {
     } catch (dbErr) {
       console.warn('Database offline/paused while clearing concept notes:', dbErr.message);
     }
+    pdfBufferCache.clear();
     res.json({ success: true, message: 'All concept notes cleared successfully.' });
   } catch (err) {
     console.error('Error clearing concept notes:', err);
@@ -451,6 +465,7 @@ router.post('/clear-schedule', async (req, res) => {
     } catch (dbErr) {
       console.warn('Database offline/paused while clearing schedule:', dbErr.message);
     }
+    pdfBufferCache.clear();
     res.json({ success: true, message: 'Schedule cleared successfully.' });
   } catch (err) {
     console.error('Error clearing schedule:', err);
@@ -473,6 +488,7 @@ router.post('/reset-all', async (req, res) => {
     } catch (dbErr) {
       console.warn('Database offline/paused during reset-all:', dbErr.message);
     }
+    pdfBufferCache.clear();
     res.json({ success: true, message: 'All project data reset successfully.' });
   } catch (err) {
     console.error('Error in reset-all:', err);
@@ -488,8 +504,8 @@ router.post('/load-official-concept-notes', async (req, res) => {
   try {
     await ensureJudgeSchema();
     const project_id = await resolveProjectId(req.body.project_id);
-    const count = await seedOfficialConceptNotes(project_id);
-    const savedNotes = await db.all('SELECT * FROM jg_concept_notes WHERE project_id = $1 ORDER BY code ASC', [project_id]);
+    await seedOfficialConceptNotes(project_id);
+    const savedNotes = await db.all(`SELECT ${LIGHTWEIGHT_CN_COLUMNS} FROM jg_concept_notes WHERE project_id = $1 ORDER BY code ASC`, [project_id]);
 
     res.json({
       success: true,
@@ -525,48 +541,50 @@ router.post('/upload-concept-notes', async (req, res) => {
 
     const detectedConcept = (result.concept_type || 'GENERAL').toUpperCase();
 
-    // Clear only this concept track so other tracks remain safe and intact
-    await db.query('DELETE FROM jg_concept_notes WHERE project_id = $1 AND concept_type = $2', [project_id, detectedConcept]);
+    await db.transaction(async (tx) => {
+      // Clear only this concept track so other tracks remain safe and intact
+      await tx.query('DELETE FROM jg_concept_notes WHERE project_id = $1 AND concept_type = $2', [project_id, detectedConcept]);
 
-    // Insert parsed concept notes in batches of 50
-    const chunkSize = 50;
-    for (let i = 0; i < result.entries.length; i += chunkSize) {
-      const chunk = result.entries.slice(i, i + chunkSize);
-      const valueClauses = [];
-      const params = [];
-      let pIdx = 1;
+      const chunkSize = 75;
+      for (let i = 0; i < result.entries.length; i += chunkSize) {
+        const chunk = result.entries.slice(i, i + chunkSize);
+        const valueClauses = [];
+        const params = [];
+        let pIdx = 1;
 
-      for (const e of chunk) {
-        valueClauses.push(`($${pIdx}, $${pIdx+1}, $${pIdx+2}, $${pIdx+3}, $${pIdx+4}, $${pIdx+5}, $${pIdx+6}, $${pIdx+7}, $${pIdx+8}, $${pIdx+9}, $${pIdx+10}, $${pIdx+11}, $${pIdx+12}, $${pIdx+13})`);
-        params.push(
-          project_id,
-          e.code,
-          e.name,
-          e.description || '',
-          e.portion_text || '',
-          e.category || '',
-          e.time_allowed || '',
-          e.skill || '',
-          e.candidates || '',
-          JSON.stringify(e.extra_lines || []),
-          Boolean(e.has_arabic),
-          false,
-          e.raw_text || '',
-          (e.concept_type || detectedConcept).toUpperCase()
-        );
-        pIdx += 14;
+        for (const e of chunk) {
+          valueClauses.push(`($${pIdx}, $${pIdx+1}, $${pIdx+2}, $${pIdx+3}, $${pIdx+4}, $${pIdx+5}, $${pIdx+6}, $${pIdx+7}, $${pIdx+8}, $${pIdx+9}, $${pIdx+10}, $${pIdx+11}, $${pIdx+12}, $${pIdx+13})`);
+          params.push(
+            project_id,
+            e.code,
+            e.name,
+            e.description || '',
+            e.portion_text || '',
+            e.category || '',
+            e.time_allowed || '',
+            e.skill || '',
+            e.candidates || '',
+            JSON.stringify(e.extra_lines || []),
+            Boolean(e.has_arabic),
+            false,
+            e.raw_text || '',
+            (e.concept_type || detectedConcept).toUpperCase()
+          );
+          pIdx += 14;
+        }
+
+        await tx.query(`
+          INSERT INTO jg_concept_notes (
+            project_id, code, name, description, portion_text,
+            category, time_allowed, skill, candidates, extra_lines,
+            has_arabic, arabic_verified, raw_text, concept_type
+          ) VALUES ${valueClauses.join(', ')}
+        `, params);
       }
+    });
 
-      await db.query(`
-        INSERT INTO jg_concept_notes (
-          project_id, code, name, description, portion_text,
-          category, time_allowed, skill, candidates, extra_lines,
-          has_arabic, arabic_verified, raw_text, concept_type
-        ) VALUES ${valueClauses.join(', ')}
-      `, params);
-    }
-
-    const savedNotes = await db.all('SELECT * FROM jg_concept_notes WHERE project_id = $1 ORDER BY code ASC', [project_id]);
+    pdfBufferCache.clear();
+    const savedNotes = await db.all(`SELECT ${LIGHTWEIGHT_CN_COLUMNS} FROM jg_concept_notes WHERE project_id = $1 ORDER BY code ASC`, [project_id]);
 
     res.json({
       success: true,
@@ -600,30 +618,43 @@ router.post('/upload-schedule', async (req, res) => {
       return res.status(400).json({ error: 'No schedule items found in the file.' });
     }
 
-    // Clear previous schedule for this project
-    await db.query('DELETE FROM jg_schedule WHERE project_id = $1', [project_id]);
+    await db.transaction(async (tx) => {
+      await tx.query('DELETE FROM jg_schedule WHERE project_id = $1', [project_id]);
 
-    // Insert schedule rows
-    for (const s of result.entries) {
-      await db.query(`
-        INSERT INTO jg_schedule (
-          project_id, code, name, category, programme_date,
-          from_time, to_time, venue, pool, metadata
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-      `, [
-        project_id,
-        s.code,
-        s.name || '',
-        s.category || '',
-        s.date || s.programme_date || '',
-        s.from || s.from_time || '',
-        s.to || s.to_time || '',
-        s.venue || '',
-        s.pool || '',
-        JSON.stringify(s)
-      ]);
-    }
+      const chunkSize = 100;
+      for (let i = 0; i < result.entries.length; i += chunkSize) {
+        const chunk = result.entries.slice(i, i + chunkSize);
+        const vals = [];
+        const params = [];
+        let pIdx = 1;
 
+        for (const s of chunk) {
+          vals.push(`($${pIdx}, $${pIdx+1}, $${pIdx+2}, $${pIdx+3}, $${pIdx+4}, $${pIdx+5}, $${pIdx+6}, $${pIdx+7}, $${pIdx+8}, $${pIdx+9})`);
+          params.push(
+            project_id,
+            s.code,
+            s.name || '',
+            s.category || '',
+            s.date || s.programme_date || '',
+            s.from || s.from_time || '',
+            s.to || s.to_time || '',
+            s.venue || '',
+            s.pool || '',
+            JSON.stringify(s)
+          );
+          pIdx += 10;
+        }
+
+        await tx.query(`
+          INSERT INTO jg_schedule (
+            project_id, code, name, category, programme_date,
+            from_time, to_time, venue, pool, metadata
+          ) VALUES ${vals.join(', ')}
+        `, params);
+      }
+    });
+
+    pdfBufferCache.clear();
     const savedSchedule = await db.all('SELECT * FROM jg_schedule WHERE project_id = $1 ORDER BY id ASC', [project_id]);
 
     res.json({

@@ -33,7 +33,7 @@
       case 'student-dashboard':
         return renderDashboard(container, user, isStillHere);
       case 'mcq-practice':
-        return renderMcqPracticeHub(container, isStillHere);
+        return renderMcqPracticeHub(container, params, isStillHere);
       case 'unit-analytics':
         return renderUnitAnalytics(container, isStillHere);
       case 'subject':
@@ -293,7 +293,7 @@
   // =========================================================================
   // 1A. MCQ ATTENDING SESSION HUB (Sidebar -> MCQ Practice)
   // =========================================================================
-  async function renderMcqPracticeHub(container, isStillHere) {
+  async function renderMcqPracticeHub(container, params = {}, isStillHere) {
     if (!navigator.onLine) {
       container.innerHTML = `
         <div class="cuet-alert cuet-alert-danger">
@@ -310,18 +310,20 @@
         const cl = data.continueLearning || null;
         global.CUET_APP.updateSidebarAnalytics(subjects);
 
-        const draw = (filterSubj = '') => {
-          const shownUnits = filterSubj ? units.filter((u) => String(u.subject_id) === String(filterSubj)) : units;
+        const selectedSubjId = params && params.subject_id ? Number(params.subject_id) : null;
+        const selectedSubject = selectedSubjId
+          ? subjects.find((s) => Number(s.id) === selectedSubjId)
+          : null;
+
+        if (!selectedSubject) {
+          // STEP 1: Show Assigned Subjects first
           container.innerHTML = `
             <div class="cuet-page-header">
               <div>
-                <h1 class="cuet-page-title">MCQ Practice Sessions</h1>
-                <p class="cuet-page-sub">Choose any unlocked unit below to start or resume your One-Question-at-a-Time MCQ practice session.</p>
+                <h1 class="cuet-page-title">MCQ Practice &mdash; Select Subject</h1>
+                <p class="cuet-page-sub">Choose a subject below to view its units and attend MCQ practice sessions.</p>
               </div>
-              <select id="mp-subj-filter" class="cuet-select" style="max-width:250px;">
-                <option value="">All Assigned Subjects (${subjects.length})</option>
-                ${subjects.map((s) => `<option value="${s.id}" ${String(filterSubj) === String(s.id) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
-              </select>
+              <span class="cuet-badge cuet-badge-muted">${subjects.length} Assigned Subject${subjects.length === 1 ? '' : 's'}</span>
             </div>
 
             ${cl ? `
@@ -338,17 +340,107 @@
               </div>
             ` : ''}
 
+            <div class="cuet-grid-2">
+              ${subjects.map((s) => {
+                const subUnits = s.units || units.filter((u) => Number(u.subject_id) === Number(s.id));
+                const totalMcqs = s.total_questions != null
+                  ? Number(s.total_questions)
+                  : subUnits.reduce((acc, u) => acc + Number(u.active_q || 0), 0);
+                return `
+                  <div class="cuet-card ${s.is_enabled ? 'cuet-mp-subj-card' : 'cuet-locked-card'}" ${s.is_enabled ? `data-mp-open-subj="${s.id}" role="button" tabindex="0" style="cursor:pointer;display:flex;flex-direction:column;justify-content:space-between;gap:14px;"` : 'style="display:flex;flex-direction:column;justify-content:space-between;gap:14px;"'}>
+                    <div>
+                      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:8px;">
+                        <div>
+                          <h2 style="font-size:1.15rem;margin-bottom:4px;">${esc(s.name)}</h2>
+                          <p style="font-size:0.84rem;color:var(--cuet-text-muted);margin:0;">${esc(s.description || 'CUET Subject Curriculum')}</p>
+                        </div>
+                        <span class="cuet-badge ${s.is_enabled ? 'cuet-badge-success' : 'cuet-badge-warning'}">
+                          ${s.is_enabled ? '<i class="fa-solid fa-unlock"></i> Active' : '<i class="fa-solid fa-lock"></i> Locked'}
+                        </span>
+                      </div>
+                      <div style="display:flex;justify-content:space-between;font-size:0.8rem;color:var(--cuet-text-muted);margin:12px 0 6px;">
+                        <span>${s.total_units || subUnits.length} Units &bull; ${totalMcqs} MCQs</span>
+                        <span><strong>${s.progress_percentage || 0}%</strong> (${s.completed_units || 0}/${s.total_units || subUnits.length} Units Done)</span>
+                      </div>
+                      <div class="cuet-progress-track"><div class="cuet-progress-fill" style="width:${s.progress_percentage || 0}%"></div></div>
+                    </div>
+                    <div class="cuet-actions-row" style="justify-content:space-between;align-items:center;">
+                      <span style="font-size:0.81rem;color:var(--cuet-text-muted);">
+                        Practice Accuracy: <strong>${s.practice_accuracy || 0}%</strong>
+                      </span>
+                      ${s.is_enabled
+                        ? `<button type="button" class="cuet-btn cuet-btn-sm cuet-btn-primary" data-mp-open-subj="${s.id}">
+                             View Units <i class="fa-solid fa-arrow-right"></i>
+                           </button>`
+                        : `<button type="button" class="cuet-btn cuet-btn-sm cuet-btn-secondary" disabled><i class="fa-solid fa-lock"></i> Locked</button>`}
+                    </div>
+                  </div>
+                `;
+              }).join('') || '<div class="cuet-card"><p style="margin:0;color:var(--cuet-text-muted);">No subjects assigned yet.</p></div>'}
+            </div>
+          `;
+
+          container.querySelectorAll('[data-mp-open-subj]').forEach((el) => {
+            const openSubj = (e) => {
+              if (e) e.stopPropagation();
+              const sid = Number(el.getAttribute('data-mp-open-subj'));
+              global.CUET_APP.navigate('mcq-practice', { subject_id: sid });
+            };
+            el.addEventListener('click', openSubj);
+            if (el.getAttribute('role') === 'button') {
+              el.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  openSubj(e);
+                }
+              });
+            }
+          });
+          container.querySelectorAll('[data-mp-start]').forEach((b) => {
+            b.addEventListener('click', () => global.CUET_APP.navigate('practice', { unit_id: Number(b.getAttribute('data-mp-start')) }));
+          });
+          return;
+        }
+
+        // STEP 2: Show Units of Selected Subject so Student can Attend MCQs
+        const subjectUnits = selectedSubject.units || units.filter((u) => Number(u.subject_id) === Number(selectedSubject.id));
+        const totalMcqs = selectedSubject.total_questions != null
+          ? Number(selectedSubject.total_questions)
+          : subjectUnits.reduce((acc, u) => acc + Number(u.active_q || 0), 0);
+
+        container.innerHTML = `
+          <div class="cuet-page-header">
+            <div>
+              <button type="button" class="cuet-btn cuet-btn-sm cuet-btn-secondary" id="mp-back-subjects" style="margin-bottom:8px;">
+                <i class="fa-solid fa-arrow-left"></i> All Subjects
+              </button>
+              <h1 class="cuet-page-title">${esc(selectedSubject.name)} &mdash; Units</h1>
+              <p class="cuet-page-sub">
+                ${selectedSubject.total_units || subjectUnits.length} Units &bull; ${totalMcqs} MCQs &bull;
+                Completed: <strong>${selectedSubject.completed_units || 0}/${selectedSubject.total_units || subjectUnits.length}</strong> (${selectedSubject.progress_percentage || 0}%)
+              </p>
+            </div>
+            ${subjects.length > 1 ? `
+              <select id="mp-switch-subj" class="cuet-select" style="max-width:240px;">
+                ${subjects.filter((s) => s.is_enabled).map((s) => `<option value="${s.id}" ${Number(s.id) === Number(selectedSubject.id) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+              </select>
+            ` : ''}
+          </div>
+
+          ${!selectedSubject.is_enabled ? `
+            <div class="cuet-alert cuet-alert-warning"><i class="fa-solid fa-lock"></i> This subject is currently locked by Admin.</div>
+          ` : `
             <div class="cuet-grid-3">
-              ${shownUnits.map((u) => `
+              ${subjectUnits.map((u) => `
                 <div class="cuet-card ${u.locked ? 'cuet-locked-card' : ''}" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px;">
                   <div>
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
-                      <span class="cuet-badge cuet-badge-info">${esc(u.subject_name)}</span>
+                      <span class="cuet-badge cuet-badge-info">Unit ${u.unit_number}</span>
                       <span class="cuet-badge ${u.locked ? 'cuet-badge-warning' : u.is_completed ? 'cuet-badge-success' : 'cuet-badge-muted'}">
                         ${u.locked ? '<i class="fa-solid fa-lock"></i> Locked' : u.is_completed ? 'Completed' : 'Pending'}
                       </span>
                     </div>
-                    <h3 style="font-size:1.02rem;margin-bottom:4px;">Unit ${u.unit_number}: ${esc(u.name)}</h3>
+                    <h3 style="font-size:1.02rem;margin-bottom:4px;">${esc(u.name)}</h3>
                     <div style="font-size:0.81rem;color:var(--cuet-text-muted);margin-bottom:8px;">
                       ${u.active_q} MCQs &bull; Mastered: <strong>${u.mastered_q}/${u.active_q}</strong> (${u.completion_percentage}%)
                     </div>
@@ -362,17 +454,19 @@
                          </button>`}
                   </div>
                 </div>
-              `).join('') || '<div class="cuet-card"><p style="margin:0;color:var(--cuet-text-muted);">No units found for your assigned subjects.</p></div>'}
+              `).join('') || '<div class="cuet-card"><p style="margin:0;color:var(--cuet-text-muted);">No units available under this subject yet.</p></div>'}
             </div>
-          `;
+          `}
+        `;
 
-          container.querySelector('#mp-subj-filter').addEventListener('change', (e) => draw(e.target.value));
-          container.querySelectorAll('[data-mp-start]').forEach((b) => {
-            b.addEventListener('click', () => global.CUET_APP.navigate('practice', { unit_id: Number(b.getAttribute('data-mp-start')) }));
-          });
-        };
-
-        draw();
+        container.querySelector('#mp-back-subjects').addEventListener('click', () => global.CUET_APP.navigate('mcq-practice'));
+        const sw = container.querySelector('#mp-switch-subj');
+        if (sw) {
+          sw.addEventListener('change', (e) => global.CUET_APP.navigate('mcq-practice', { subject_id: Number(e.target.value) }));
+        }
+        container.querySelectorAll('[data-mp-start]').forEach((b) => {
+          b.addEventListener('click', () => global.CUET_APP.navigate('practice', { unit_id: Number(b.getAttribute('data-mp-start')) }));
+        });
       }, isStillHere);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;

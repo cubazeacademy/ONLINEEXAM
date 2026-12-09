@@ -32,6 +32,8 @@
       case 'dashboard':
       case 'student-dashboard':
         return renderDashboard(container, user, isStillHere);
+      case 'unit-analytics':
+        return renderUnitAnalytics(container, isStillHere);
       case 'subject':
         return renderSubjectDetail(container, params.subject_id || state.currentSubjectId, isStillHere);
       case 'practice':
@@ -70,7 +72,10 @@
       await global.CUET_API.swrMany(['/student/dashboard'], ([data]) => {
       const a = data.analytics || {};
       const q = data.dailyQuote || {};
+      const lastU = data.lastAttendedUnitReview || null;
+      const unitList = data.unitAnalytics || [];
       global.CUET_APP.updateNotifBadge(data.unreadNotifications || 0);
+      global.CUET_APP.updateSidebarAnalytics(data.subjects || []);
 
       container.innerHTML = `
         <div class="cuet-hero-banner">
@@ -183,6 +188,75 @@
             </div>
           </div>
         </div>
+
+        ${lastU ? `
+          <div class="cuet-card">
+            <div class="cuet-card-header">
+              <div>
+                <h2 class="cuet-card-title"><i class="fa-solid fa-clock-rotate-left"></i> Last Attended Unit Review</h2>
+                <p style="margin:3px 0 0;font-size:0.84rem;color:var(--cuet-text-muted);">${esc(lastU.subject_name)} &bull; Unit ${lastU.unit_number}: <strong>${esc(lastU.unit_name)}</strong></p>
+              </div>
+              <div class="cuet-actions-row">
+                <button type="button" class="cuet-btn cuet-btn-sm cuet-btn-secondary" data-open-subj="${lastU.subject_id}">Open Subject</button>
+                <button type="button" class="cuet-btn cuet-btn-sm cuet-btn-secondary" data-dash-unit-notes="${lastU.subject_id}:${lastU.unit_id}"><i class="fa-solid fa-file-lines"></i> Notes</button>
+                <button type="button" class="cuet-btn cuet-btn-sm cuet-btn-primary" data-dash-practice="${lastU.unit_id}"><i class="fa-solid fa-play"></i> Practice Unit</button>
+              </div>
+            </div>
+            <div class="cuet-kpi-grid" style="margin-bottom:14px;">
+              <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Mastered MCQs</div><div class="cuet-kpi-val">${lastU.mastered_q} / ${lastU.active_q}</div></div></div>
+              <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Attempts</div><div class="cuet-kpi-val">${lastU.attempts_count}</div></div></div>
+              <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Correct</div><div class="cuet-kpi-val" style="color:var(--cuet-success)">${lastU.correct_attempts}</div></div></div>
+              <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Wrong</div><div class="cuet-kpi-val" style="color:var(--cuet-danger)">${lastU.wrong_attempts}</div></div></div>
+              <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Unit Accuracy</div><div class="cuet-kpi-val">${lastU.accuracy}%</div></div></div>
+            </div>
+            ${(lastU.recentAttempts || []).length ? `
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                ${lastU.recentAttempts.map((ra) => `
+                  <div style="padding:10px 12px;border:1px solid var(--cuet-border);border-radius:10px;background:var(--cuet-surface-alt);">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+                      <strong style="font-size:0.86rem;">${esc(ra.question_text || '')}</strong>
+                      <span class="cuet-badge ${ra.is_correct ? 'cuet-badge-success' : 'cuet-badge-danger'}">${ra.is_correct ? 'Correct' : `Wrong (Picked ${ra.selected_option}, Ans ${ra.correct_option})`}</span>
+                    </div>
+                    ${ra.quick_note ? `<div style="font-size:0.8rem;color:var(--cuet-text-muted);"><strong>Quick Note:</strong> ${esc(ra.quick_note)}</div>` : ''}
+                  </div>
+                `).join('')}
+              </div>
+            ` : `<p style="margin:0;font-size:0.86rem;color:var(--cuet-text-muted);">You opened this unit recently — click <strong>Practice Unit</strong> to start answering MCQs.</p>`}
+          </div>
+        ` : ''}
+
+        <div class="cuet-card">
+          <div class="cuet-card-header">
+            <div>
+              <h2 class="cuet-card-title"><i class="fa-solid fa-chart-bar"></i> Subject &amp; Unit-Based Review</h2>
+              <p style="margin:3px 0 0;font-size:0.84rem;color:var(--cuet-text-muted);">Live accuracy and mastery across all assigned subjects and units. Click any item to open.</p>
+            </div>
+            <button type="button" class="cuet-btn cuet-btn-sm cuet-btn-secondary" id="btn-dash-unit-analytics">Full Analytics View</button>
+          </div>
+          <div class="cuet-table-wrap">
+            <table class="cuet-table">
+              <thead><tr><th>Subject</th><th>Unit</th><th>Mastered / MCQs</th><th>Attempts</th><th>Correct / Wrong</th><th>Accuracy</th><th>Status</th><th>Action</th></tr></thead>
+              <tbody>
+                ${unitList.map((u) => `
+                  <tr>
+                    <td><strong>${esc(u.subject_name)}</strong></td>
+                    <td>Unit ${u.unit_number}: ${esc(u.name)}</td>
+                    <td>${u.mastered_q} / ${u.active_q} (${u.completion_percentage}%)</td>
+                    <td>${u.attempts_count}</td>
+                    <td><span style="color:var(--cuet-success)">${u.correct_attempts}</span> / <span style="color:var(--cuet-danger)">${u.wrong_attempts}</span></td>
+                    <td><strong>${u.accuracy}%</strong></td>
+                    <td><span class="cuet-badge ${u.locked ? 'cuet-badge-warning' : u.is_completed ? 'cuet-badge-success' : 'cuet-badge-info'}">${u.locked ? 'Locked' : u.is_completed ? 'Completed' : 'Pending'}</span></td>
+                    <td>
+                      ${u.locked
+                        ? '<span class="cuet-badge cuet-badge-muted"><i class="fa-solid fa-lock"></i> Locked</span>'
+                        : `<button type="button" class="cuet-btn cuet-btn-sm cuet-btn-primary" data-dash-practice="${u.id}">Practice</button>`}
+                    </td>
+                  </tr>
+                `).join('') || '<tr><td colspan="8" style="text-align:center;color:var(--cuet-text-muted)">No units assigned yet.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
       `;
 
       if (data.continueLearning && container.querySelector('#btn-continue-learning')) {
@@ -192,12 +266,132 @@
       }
       container.querySelector('#btn-dash-mocks').addEventListener('click', () => global.CUET_APP.navigate('mock-tests'));
       container.querySelector('#btn-dash-report').addEventListener('click', () => global.CUET_APP.navigate('progress-report'));
+      container.querySelector('#btn-dash-unit-analytics').addEventListener('click', () => global.CUET_APP.navigate('unit-analytics'));
+      container.querySelectorAll('[data-dash-practice]').forEach((b) => {
+        b.addEventListener('click', () => global.CUET_APP.navigate('practice', { unit_id: Number(b.getAttribute('data-dash-practice')) }));
+      });
+      container.querySelectorAll('[data-dash-unit-notes]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const [sid, uid] = b.getAttribute('data-dash-unit-notes').split(':').map(Number);
+          global.CUET_APP.navigate('notes', { subject_id: sid, unit_id: uid });
+        });
+      });
       container.querySelectorAll('[data-open-subj]').forEach((b) => {
         b.addEventListener('click', () => {
           state.currentSubjectId = Number(b.getAttribute('data-open-subj'));
           global.CUET_APP.navigate('subject', { subject_id: state.currentSubjectId });
         });
       });
+      }, isStillHere);
+    } catch (err) {
+      container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
+    }
+  }
+
+  // =========================================================================
+  // 1B. DEDICATED UNIT & SUBJECT ANALYTICS VIEW (Click-to-Navigate)
+  // =========================================================================
+  async function renderUnitAnalytics(container, isStillHere) {
+    if (!navigator.onLine) {
+      container.innerHTML = `<div class="cuet-alert cuet-alert-warning">Connect to the Internet to load live Unit &amp; Subject Analytics.</div>`;
+      return;
+    }
+    try {
+      await global.CUET_API.swrMany(['/student/dashboard'], ([data]) => {
+        const subjects = data.subjects || [];
+        const units = data.unitAnalytics || [];
+        global.CUET_APP.updateSidebarAnalytics(subjects);
+
+        const draw = (filterSubj = '') => {
+          const shownUnits = filterSubj ? units.filter((u) => String(u.subject_id) === String(filterSubj)) : units;
+          container.innerHTML = `
+            <div class="cuet-page-header">
+              <div>
+                <h1 class="cuet-page-title">Unit &amp; Subject Analytics</h1>
+                <p class="cuet-page-sub">Complete subject and unit performance breakdown with 1-click navigation to Practice, Notes &amp; Subjects.</p>
+              </div>
+              <select id="ua-subj-filter" class="cuet-select" style="max-width:250px;">
+                <option value="">All Assigned Subjects (${subjects.length})</option>
+                ${subjects.map((s) => `<option value="${s.id}" ${String(filterSubj) === String(s.id) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+              </select>
+            </div>
+
+            <div class="cuet-grid-2">
+              ${subjects.map((s) => `
+                <div class="cuet-card ${s.is_enabled ? '' : 'cuet-locked-card'}">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+                    <h3 style="font-size:1.08rem;">${esc(s.name)}</h3>
+                    <span class="cuet-badge ${s.is_enabled ? 'cuet-badge-success' : 'cuet-badge-warning'}">${s.is_enabled ? 'Active' : 'Locked'}</span>
+                  </div>
+                  <div style="font-size:0.84rem;color:var(--cuet-text-muted);display:flex;flex-wrap:wrap;gap:12px;margin-bottom:10px;">
+                    <span>Units: <strong>${s.completed_units}/${s.total_units}</strong></span>
+                    <span>Mastery: <strong>${s.progress_percentage}%</strong></span>
+                    <span>Practice Accuracy: <strong>${s.practice_accuracy || 0}%</strong> (${s.practice_correct || 0}/${s.practice_attempts || 0})</span>
+                    <span>Mocks: <strong>${s.mock_count || 0}</strong> (Avg ${s.avg_mock_accuracy || 0}%)</span>
+                  </div>
+                  <div class="cuet-progress-track" style="margin-bottom:12px;"><div class="cuet-progress-fill" style="width:${s.progress_percentage}%"></div></div>
+                  <div class="cuet-actions-row">
+                    ${s.is_enabled
+                      ? `<button type="button" class="cuet-btn cuet-btn-sm cuet-btn-primary" data-ua-subj="${s.id}">Open Subject Units</button>
+                         <button type="button" class="cuet-btn cuet-btn-sm cuet-btn-secondary" data-ua-notes="${s.id}:">Subject Notes</button>`
+                      : `<button type="button" class="cuet-btn cuet-btn-sm cuet-btn-secondary" disabled><i class="fa-solid fa-lock"></i> Locked</button>`}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+
+            <div class="cuet-card">
+              <div class="cuet-card-header"><h2 class="cuet-card-title">All Units Breakdown (${shownUnits.length})</h2></div>
+              <div class="cuet-table-wrap">
+                <table class="cuet-table">
+                  <thead><tr><th>Subject</th><th>Unit</th><th>Mastered / MCQs</th><th>Attempts</th><th>Correct / Wrong</th><th>Accuracy</th><th>Status</th><th>Navigate</th></tr></thead>
+                  <tbody>
+                    ${shownUnits.map((u) => `
+                      <tr>
+                        <td><strong>${esc(u.subject_name)}</strong></td>
+                        <td>Unit ${u.unit_number}: ${esc(u.name)}</td>
+                        <td>
+                          <div style="display:flex;align-items:center;gap:8px;">
+                            <span>${u.mastered_q}/${u.active_q}</span>
+                            <div class="cuet-progress-track" style="max-width:90px;"><div class="cuet-progress-fill" style="width:${u.completion_percentage}%"></div></div>
+                          </div>
+                        </td>
+                        <td>${u.attempts_count}</td>
+                        <td><span style="color:var(--cuet-success)">${u.correct_attempts}</span> / <span style="color:var(--cuet-danger)">${u.wrong_attempts}</span></td>
+                        <td><strong>${u.accuracy}%</strong></td>
+                        <td><span class="cuet-badge ${u.locked ? 'cuet-badge-warning' : u.is_completed ? 'cuet-badge-success' : 'cuet-badge-info'}">${u.locked ? 'Locked' : u.is_completed ? 'Completed' : 'Pending'}</span></td>
+                        <td>
+                          ${u.locked
+                            ? '<span class="cuet-badge cuet-badge-muted">Locked</span>'
+                            : `<div class="cuet-actions-row">
+                                 <button type="button" class="cuet-btn cuet-btn-sm cuet-btn-primary" data-ua-practice="${u.id}">Practice</button>
+                                 <button type="button" class="cuet-btn cuet-btn-sm cuet-btn-secondary" data-ua-notes="${u.subject_id}:${u.id}">Notes</button>
+                               </div>`}
+                        </td>
+                      </tr>
+                    `).join('') || '<tr><td colspan="8" style="text-align:center;">No units found.</td></tr>'}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          `;
+
+          container.querySelector('#ua-subj-filter').addEventListener('change', (e) => draw(e.target.value));
+          container.querySelectorAll('[data-ua-subj]').forEach((b) => {
+            b.addEventListener('click', () => global.CUET_APP.navigate('subject', { subject_id: Number(b.getAttribute('data-ua-subj')) }));
+          });
+          container.querySelectorAll('[data-ua-practice]').forEach((b) => {
+            b.addEventListener('click', () => global.CUET_APP.navigate('practice', { unit_id: Number(b.getAttribute('data-ua-practice')) }));
+          });
+          container.querySelectorAll('[data-ua-notes]').forEach((b) => {
+            b.addEventListener('click', () => {
+              const [sid, uid] = b.getAttribute('data-ua-notes').split(':');
+              global.CUET_APP.navigate('notes', { subject_id: Number(sid), unit_id: uid ? Number(uid) : undefined });
+            });
+          });
+        };
+
+        draw();
       }, isStillHere);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;

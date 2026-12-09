@@ -28,6 +28,7 @@
 
   const STUDENT_NAV = [
     { id: 'dashboard', label: 'Dashboard', icon: 'fa-house' },
+    { id: 'unit-analytics', label: 'Unit & Subject Analytics', icon: 'fa-chart-bar' },
     { id: 'notes', label: 'Study Notes', icon: 'fa-book-open' },
     { id: 'mock-tests', label: 'Mock Tests', icon: 'fa-stopwatch' },
     { id: 'progress-report', label: 'My Progress Report', icon: 'fa-chart-pie' },
@@ -37,6 +38,7 @@
   const STUDENT_ALLOWED_ROUTES = new Set([
     'dashboard',
     'student-dashboard',
+    'unit-analytics',
     'subject',
     'practice',
     'notes',
@@ -44,6 +46,8 @@
     'progress-report',
     'profile'
   ]);
+
+  let sidebarSubjectsData = [];
 
   function applyTheme(theme) {
     const clean = theme === 'dark' ? 'dark' : 'light';
@@ -99,16 +103,61 @@
     const items = currentUser.isCuetAdmin
       ? ADMIN_NAV.filter((item) => !item.mainAdminOnly || currentUser.isMainAdmin)
       : STUDENT_NAV;
-    navEl.innerHTML = items.map((item) => `
+    const baseHtml = items.map((item) => `
       <button type="button" class="cuet-nav-btn ${currentRoute === item.id ? 'active' : ''}" data-cuet-nav="${item.id}">
         <i class="fa-solid ${item.icon}"></i>
         <span class="cuet-nav-label">${esc(item.label)}</span>
       </button>
     `).join('');
 
+    let treeHtml = '';
+    if (currentUser.isStudent && sidebarSubjectsData.length > 0) {
+      treeHtml = `
+        <div class="cuet-sidebar-analytics">
+          <div class="cuet-sb-sec-head">
+            <span>Subjects &amp; Units</span>
+            <button type="button" class="cuet-btn cuet-btn-ghost" style="padding:1px 6px;font-size:0.7rem;" data-cuet-nav="unit-analytics">All</button>
+          </div>
+          ${sidebarSubjectsData.map((s) => `
+            <div class="cuet-sb-subj-group">
+              <button type="button" class="cuet-sb-subj-btn" data-sb-subj="${s.id}" ${s.is_enabled ? '' : 'disabled'} title="${esc(s.name)}">
+                <span class="cuet-sb-unit-title">${esc(s.name)}</span>
+                <span class="cuet-sb-pill">${s.is_enabled ? `${s.progress_percentage || 0}%` : 'Locked'}</span>
+              </button>
+              <div class="cuet-sb-units-list">
+                ${(s.units || []).map((u) => {
+                  const isActiveUnit = currentRoute === 'practice' && Number(currentParams.unit_id) === Number(u.id);
+                  return `
+                    <button type="button" class="cuet-sb-unit-btn ${isActiveUnit ? 'active' : ''}" data-sb-unit="${u.id}" ${u.locked ? 'disabled' : ''} title="Unit ${u.unit_number}: ${esc(u.name)}">
+                      <span class="cuet-sb-unit-title">U${u.unit_number}. ${esc(u.name)}</span>
+                      <span class="cuet-sb-pill" style="${u.is_completed ? 'color:var(--cuet-success);' : ''}">${u.locked ? '<i class="fa-solid fa-lock"></i>' : `${u.mastered_q}/${u.active_q}`}</span>
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    }
+
+    navEl.innerHTML = baseHtml + treeHtml;
+
     navEl.querySelectorAll('[data-cuet-nav]').forEach((btn) => {
       btn.addEventListener('click', () => {
         navigate(btn.getAttribute('data-cuet-nav'));
+        closeMobileDrawer();
+      });
+    });
+    navEl.querySelectorAll('[data-sb-subj]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        navigate('subject', { subject_id: Number(btn.getAttribute('data-sb-subj')) });
+        closeMobileDrawer();
+      });
+    });
+    navEl.querySelectorAll('[data-sb-unit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        navigate('practice', { unit_id: Number(btn.getAttribute('data-sb-unit')) });
         closeMobileDrawer();
       });
     });
@@ -478,10 +527,20 @@
     showView('login');
   }
 
+  function updateSidebarAnalytics(subjects) {
+    if (Array.isArray(subjects)) {
+      sidebarSubjectsData = subjects;
+      if (currentUser && currentUser.isStudent) {
+        renderSidebarNav();
+      }
+    }
+  }
+
   global.CUET_APP = {
     navigate,
     refreshUserHeader,
-    updateNotifBadge
+    updateNotifBadge,
+    updateSidebarAnalytics
   };
 
   document.addEventListener('DOMContentLoaded', init);

@@ -61,7 +61,8 @@ router.get('/dashboard', async (req, res) => {
       recentPractice,
       recentMocks,
       notifications,
-      unreadRow
+      unreadRow,
+      subjectMockStats
     ] = await Promise.all([
       ensureDailyRemindersForStudent(student.id, student.assign_all_subjects),
       db.all(
@@ -78,9 +79,14 @@ router.get('/dashboard', async (req, res) => {
         [student.id, student.assign_all_subjects]
       ),
       db.all(
-        `SELECT u.id, u.subject_id, u.unit_number, u.name, u.is_enabled,
+        `SELECT u.id, u.subject_id, s.name AS subject_name, s.is_enabled AS subject_enabled,
+                u.unit_number, u.name, u.is_enabled,
                 COUNT(DISTINCT q.id)::int AS active_q,
-                COUNT(DISTINCT m.question_id)::int AS mastered_q
+                COUNT(DISTINCT m.question_id)::int AS mastered_q,
+                (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.student_id = $1 AND pa.unit_id = u.id) AS attempts_count,
+                (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.student_id = $1 AND pa.unit_id = u.id AND pa.is_correct = TRUE) AS correct_attempts,
+                (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.student_id = $1 AND pa.unit_id = u.id AND pa.is_correct = FALSE) AS wrong_attempts,
+                (SELECT MAX(pa.answered_at) FROM cuet_practice_attempts pa WHERE pa.student_id = $1 AND pa.unit_id = u.id) AS last_practiced_at
          FROM cuet_units u
          JOIN cuet_subjects s ON s.id = u.subject_id
          LEFT JOIN cuet_questions q ON q.unit_id = u.id AND q.is_active = TRUE
@@ -88,8 +94,8 @@ router.get('/dashboard', async (req, res) => {
          WHERE ($2::boolean = TRUE OR EXISTS (
            SELECT 1 FROM cuet_student_subjects ss WHERE ss.student_id = $1 AND ss.subject_id = s.id
          ))
-         GROUP BY u.id, u.subject_id, u.unit_number, u.name, u.is_enabled, u.sort_order
-         ORDER BY u.sort_order ASC, u.unit_number ASC`,
+         GROUP BY u.id, u.subject_id, s.name, s.is_enabled, s.sort_order, u.unit_number, u.name, u.is_enabled, u.sort_order
+         ORDER BY s.sort_order ASC, u.sort_order ASC, u.unit_number ASC`,
         [student.id, student.assign_all_subjects]
       ),
       db.get(
@@ -112,7 +118,7 @@ router.get('/dashboard', async (req, res) => {
         ? assertStudentUnitAccess(student, student.last_visited_unit_id, true)
         : Promise.resolve({ allowed: false }),
       db.all(
-        `SELECT pa.id, pa.is_correct, pa.selected_option, pa.answered_at,
+        `SELECT pa.id, pa.unit_id, pa.subject_id, pa.is_correct, pa.selected_option, pa.answered_at,
                 pa.question_snapshot->>'question_text' AS question_text,
                 s.name AS subject_name, u.name AS unit_name
          FROM cuet_practice_attempts pa
@@ -146,21 +152,56 @@ router.get('/dashboard', async (req, res) => {
       db.get(
         `SELECT COUNT(*)::int AS unread FROM cuet_notifications WHERE student_id = $1 AND is_read = FALSE`,
         [student.id]
+      ),
+      db.all(
+        `SELECT subject_id, COUNT(*)::int AS mock_count,
+                COALESCE(ROUND(AVG(accuracy), 1), 0) AS avg_mock_accuracy
+         FROM cuet_mock_test_attempts
+         WHERE student_id = $1 AND status = 'completed'
+         GROUP BY subject_id`,
+        [student.id]
       )
     ]);
 
+    const mockStatsBySubj = new Map((subjectMockStats || []).map((m) => [m.subject_id, m]));
+
+    const enrichedUnits = unitStatuses.map((u) => {
+      const att = Number(u.attempts_count || 0);
+      const cor = Number(u.correct_attempts || 0);
+      const isCompleted = u.active_q > 0 && u.mastered_q >= u.active_q;
+      const pct = u.active_q > 0 ? Math.min(100, Math.round((u.mastered_q / u.active_q) * 100)) : 0;
+      return {
+        ...u,
+        locked: !u.subject_enabled || !u.is_enabled,
+        is_completed: isCompleted,
+        completion_percentage: pct,
+        accuracy: att > 0 ? Number(((cor / att) * 100).toFixed(1)) : 0
+      };
+    });
+
     const enrichedSubjects = subjects.map((sub) => {
-      const subUnits = unitStatuses.filter((u) => u.subject_id === sub.id);
-      const completedUnits = subUnits.filter((u) => u.active_q > 0 && u.mastered_q >= u.active_q).length;
+      const subUnits = enrichedUnits.filter((u) => u.subject_id === sub.id);
+      const completedUnits = subUnits.filter((u) => u.is_completed).length;
       const pendingUnits = Math.max(0, sub.total_units - completedUnits);
       const progressPct = sub.total_questions > 0
         ? Math.min(100, Math.round((sub.mastered_questions / sub.total_questions) * 100))
         : (completedUnits > 0 && sub.total_units > 0 ? Math.round((completedUnits / sub.total_units) * 100) : 0);
+      const pAttempts = subUnits.reduce((sum, u) => sum + Number(u.attempts_count || 0), 0);
+      const pCorrect = subUnits.reduce((sum, u) => sum + Number(u.correct_attempts || 0), 0);
+      const pWrong = subUnits.reduce((sum, u) => sum + Number(u.wrong_attempts || 0), 0);
+      const mStat = mockStatsBySubj.get(sub.id);
       return {
         ...sub,
         completed_units: completedUnits,
         pending_units: pendingUnits,
-        progress_percentage: progressPct
+        progress_percentage: progressPct,
+        practice_attempts: pAttempts,
+        practice_correct: pCorrect,
+        practice_wrong: pWrong,
+        practice_accuracy: pAttempts > 0 ? Number(((pCorrect / pAttempts) * 100).toFixed(1)) : 0,
+        mock_count: mStat ? Number(mStat.mock_count || 0) : 0,
+        avg_mock_accuracy: mStat ? Number(mStat.avg_mock_accuracy || 0) : 0,
+        units: subUnits
       };
     });
 
@@ -171,6 +212,49 @@ router.get('/dashboard', async (req, res) => {
       unit_number: continueCheck.unit.unit_number,
       unit_name: continueCheck.unit.name
     } : null;
+
+    // Last Attended Unit Review (uses last visited unit or most recently attempted unit if accessible)
+    const lastUnitCandidateId = (continueLearning && continueLearning.unit_id) ||
+      (recentPractice[0] && recentPractice[0].unit_id) ||
+      null;
+    let lastAttendedUnitReview = null;
+    if (lastUnitCandidateId) {
+      const unitInfo = enrichedUnits.find((u) => u.id === lastUnitCandidateId && !u.locked);
+      if (unitInfo) {
+        const lastUnitAttempts = await db.all(
+          `SELECT pa.id, pa.selected_option, pa.is_correct, pa.answered_at,
+                  pa.question_snapshot->>'question_text' AS question_text,
+                  pa.question_snapshot->>'option_a' AS option_a,
+                  pa.question_snapshot->>'option_b' AS option_b,
+                  pa.question_snapshot->>'option_c' AS option_c,
+                  pa.question_snapshot->>'option_d' AS option_d,
+                  pa.question_snapshot->>'correct_option' AS correct_option,
+                  pa.question_snapshot->>'quick_note' AS quick_note
+           FROM cuet_practice_attempts pa
+           WHERE pa.student_id = $1 AND pa.unit_id = $2
+           ORDER BY pa.answered_at DESC
+           LIMIT 6`,
+          [student.id, unitInfo.id]
+        );
+        lastAttendedUnitReview = {
+          subject_id: unitInfo.subject_id,
+          subject_name: unitInfo.subject_name,
+          unit_id: unitInfo.id,
+          unit_number: unitInfo.unit_number,
+          unit_name: unitInfo.name,
+          active_q: unitInfo.active_q,
+          mastered_q: unitInfo.mastered_q,
+          attempts_count: unitInfo.attempts_count,
+          correct_attempts: unitInfo.correct_attempts,
+          wrong_attempts: unitInfo.wrong_attempts,
+          accuracy: unitInfo.accuracy,
+          is_completed: unitInfo.is_completed,
+          completion_percentage: unitInfo.completion_percentage,
+          last_practiced_at: unitInfo.last_practiced_at,
+          recentAttempts: lastUnitAttempts
+        };
+      }
+    }
 
     const totalCompletedUnits = enrichedSubjects.reduce((s, x) => s + x.completed_units, 0);
     const totalPendingUnits = enrichedSubjects.reduce((s, x) => s + x.pending_units, 0);
@@ -189,6 +273,8 @@ router.get('/dashboard', async (req, res) => {
       },
       dailyQuote: getDailyQuote(),
       subjects: enrichedSubjects,
+      unitAnalytics: enrichedUnits,
+      lastAttendedUnitReview,
       continueLearning,
       analytics: {
         total_questions_attempted: totalAttempts,

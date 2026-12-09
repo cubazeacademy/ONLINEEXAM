@@ -340,6 +340,88 @@ h1, h2, h3, h4 {
   background: var(--cuet-primary-soft);
   color: var(--cuet-primary);
 }
+.cuet-sidebar-analytics {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--cuet-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cuet-sidebar.collapsed .cuet-sidebar-analytics { display: none; }
+.cuet-sb-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  font-size: 0.71rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--cuet-text-muted);
+}
+.cuet-sb-subj-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cuet-sb-subj-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 9px;
+  border: none;
+  border-radius: 8px;
+  background: var(--cuet-surface-alt);
+  color: var(--cuet-text);
+  font-size: 0.8rem;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.cuet-sb-subj-btn:hover { background: var(--cuet-primary-soft); color: var(--cuet-primary); }
+.cuet-sb-units-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 8px;
+}
+.cuet-sb-unit-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--cuet-text-muted);
+  font-size: 0.76rem;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.cuet-sb-unit-btn:hover:not(:disabled) { background: var(--cuet-surface-alt); color: var(--cuet-text); }
+.cuet-sb-unit-btn.active { background: var(--cuet-primary-soft); color: var(--cuet-primary); font-weight: 700; }
+.cuet-sb-unit-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.cuet-sb-unit-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cuet-sb-pill {
+  flex-shrink: 0;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--cuet-surface);
+  border: 1px solid var(--cuet-border);
+}
 .cuet-nav-danger { color: var(--cuet-danger); }
 .cuet-nav-danger:hover { background: var(--cuet-danger-soft); color: var(--cuet-danger); }
 .cuet-sidebar-footer {

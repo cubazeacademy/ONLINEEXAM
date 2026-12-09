@@ -47,39 +47,102 @@ function getDailyQuote() {
 router.get('/dashboard', async (req, res) => {
   try {
     const student = req.cuetUser;
-    await ensureDailyRemindersForStudent(student.id, student.assign_all_subjects);
-
-    // Assigned subjects in admin custom order (MSW -> Applied Psychology by default)
-    const subjects = await db.all(
-      `SELECT s.id, s.name, s.slug, s.description, s.sort_order, s.is_enabled,
-              (SELECT COUNT(*)::int FROM cuet_units u WHERE u.subject_id = s.id) AS total_units,
-              (SELECT COUNT(*)::int FROM cuet_units u WHERE u.subject_id = s.id AND u.is_enabled = TRUE) AS enabled_units,
-              (SELECT COUNT(*)::int FROM cuet_questions q JOIN cuet_units u ON u.id = q.unit_id WHERE q.subject_id = s.id AND q.is_active = TRUE AND u.is_enabled = TRUE) AS total_questions,
-              (SELECT COUNT(*)::int FROM cuet_unit_mastery m JOIN cuet_questions q ON q.id = m.question_id WHERE m.student_id = $1 AND m.subject_id = s.id AND q.is_active = TRUE) AS mastered_questions
-       FROM cuet_subjects s
-       WHERE ($2::boolean = TRUE OR EXISTS (
-         SELECT 1 FROM cuet_student_subjects ss WHERE ss.student_id = $1 AND ss.subject_id = s.id
-       ))
-       ORDER BY s.sort_order ASC, s.id ASC`,
-      [student.id, student.assign_all_subjects]
-    );
-
-    // Compute unit completion per subject accurately (every active question in an enabled unit answered correctly at least once)
-    const unitStatuses = await db.all(
-      `SELECT u.id, u.subject_id, u.unit_number, u.name, u.is_enabled,
-              COUNT(DISTINCT q.id)::int AS active_q,
-              COUNT(DISTINCT m.question_id)::int AS mastered_q
-       FROM cuet_units u
-       JOIN cuet_subjects s ON s.id = u.subject_id
-       LEFT JOIN cuet_questions q ON q.unit_id = u.id AND q.is_active = TRUE
-       LEFT JOIN cuet_unit_mastery m ON m.unit_id = u.id AND m.question_id = q.id AND m.student_id = $1
-       WHERE ($2::boolean = TRUE OR EXISTS (
-         SELECT 1 FROM cuet_student_subjects ss WHERE ss.student_id = $1 AND ss.subject_id = s.id
-       ))
-       GROUP BY u.id, u.subject_id, u.unit_number, u.name, u.is_enabled, u.sort_order
-       ORDER BY u.sort_order ASC, u.unit_number ASC`,
-      [student.id, student.assign_all_subjects]
-    );
+    const [
+      ,
+      subjects,
+      unitStatuses,
+      practiceAgg,
+      mockAgg,
+      continueCheck,
+      recentPractice,
+      recentMocks,
+      notifications,
+      unreadRow
+    ] = await Promise.all([
+      ensureDailyRemindersForStudent(student.id, student.assign_all_subjects),
+      db.all(
+        `SELECT s.id, s.name, s.slug, s.description, s.sort_order, s.is_enabled,
+                (SELECT COUNT(*)::int FROM cuet_units u WHERE u.subject_id = s.id) AS total_units,
+                (SELECT COUNT(*)::int FROM cuet_units u WHERE u.subject_id = s.id AND u.is_enabled = TRUE) AS enabled_units,
+                (SELECT COUNT(*)::int FROM cuet_questions q JOIN cuet_units u ON u.id = q.unit_id WHERE q.subject_id = s.id AND q.is_active = TRUE AND u.is_enabled = TRUE) AS total_questions,
+                (SELECT COUNT(*)::int FROM cuet_unit_mastery m JOIN cuet_questions q ON q.id = m.question_id WHERE m.student_id = $1 AND m.subject_id = s.id AND q.is_active = TRUE) AS mastered_questions
+         FROM cuet_subjects s
+         WHERE ($2::boolean = TRUE OR EXISTS (
+           SELECT 1 FROM cuet_student_subjects ss WHERE ss.student_id = $1 AND ss.subject_id = s.id
+         ))
+         ORDER BY s.sort_order ASC, s.id ASC`,
+        [student.id, student.assign_all_subjects]
+      ),
+      db.all(
+        `SELECT u.id, u.subject_id, u.unit_number, u.name, u.is_enabled,
+                COUNT(DISTINCT q.id)::int AS active_q,
+                COUNT(DISTINCT m.question_id)::int AS mastered_q
+         FROM cuet_units u
+         JOIN cuet_subjects s ON s.id = u.subject_id
+         LEFT JOIN cuet_questions q ON q.unit_id = u.id AND q.is_active = TRUE
+         LEFT JOIN cuet_unit_mastery m ON m.unit_id = u.id AND m.question_id = q.id AND m.student_id = $1
+         WHERE ($2::boolean = TRUE OR EXISTS (
+           SELECT 1 FROM cuet_student_subjects ss WHERE ss.student_id = $1 AND ss.subject_id = s.id
+         ))
+         GROUP BY u.id, u.subject_id, u.unit_number, u.name, u.is_enabled, u.sort_order
+         ORDER BY u.sort_order ASC, u.unit_number ASC`,
+        [student.id, student.assign_all_subjects]
+      ),
+      db.get(
+        `SELECT COUNT(*)::int AS total_attempts,
+                COUNT(*) FILTER (WHERE is_correct = TRUE)::int AS correct_answers,
+                COUNT(*) FILTER (WHERE is_correct = FALSE)::int AS wrong_answers
+         FROM cuet_practice_attempts
+         WHERE student_id = $1`,
+        [student.id]
+      ),
+      db.get(
+        `SELECT COUNT(*)::int AS total_mocks,
+                COALESCE(ROUND(AVG(accuracy), 1), 0) AS avg_mock_accuracy,
+                COALESCE(MAX(score), 0)::int AS best_score
+         FROM cuet_mock_test_attempts
+         WHERE student_id = $1 AND status = 'completed'`,
+        [student.id]
+      ),
+      student.last_visited_unit_id && student.last_visited_subject_id
+        ? assertStudentUnitAccess(student, student.last_visited_unit_id, true)
+        : Promise.resolve({ allowed: false }),
+      db.all(
+        `SELECT pa.id, pa.is_correct, pa.selected_option, pa.answered_at,
+                pa.question_snapshot->>'question_text' AS question_text,
+                s.name AS subject_name, u.name AS unit_name
+         FROM cuet_practice_attempts pa
+         LEFT JOIN cuet_subjects s ON s.id = pa.subject_id
+         LEFT JOIN cuet_units u ON u.id = pa.unit_id
+         WHERE pa.student_id = $1
+         ORDER BY pa.answered_at DESC
+         LIMIT 6`,
+        [student.id]
+      ),
+      db.all(
+        `SELECT mta.id, mta.mock_test_id, mta.test_name, mta.score, mta.total_questions,
+                mta.correct_count, mta.wrong_count, mta.accuracy, mta.submitted_at,
+                s.name AS subject_name
+         FROM cuet_mock_test_attempts mta
+         LEFT JOIN cuet_subjects s ON s.id = mta.subject_id
+         WHERE mta.student_id = $1 AND mta.status = 'completed'
+         ORDER BY mta.submitted_at DESC NULLS LAST
+         LIMIT 5`,
+        [student.id]
+      ),
+      db.all(
+        `SELECT id, type, title, message, link_target, is_read, created_at
+         FROM cuet_notifications
+         WHERE student_id = $1
+         ORDER BY created_at DESC
+         LIMIT 6`,
+        [student.id]
+      ),
+      db.get(
+        `SELECT COUNT(*)::int AS unread FROM cuet_notifications WHERE student_id = $1 AND is_read = FALSE`,
+        [student.id]
+      )
+    ]);
 
     const enrichedSubjects = subjects.map((sub) => {
       const subUnits = unitStatuses.filter((u) => u.subject_id === sub.id);
@@ -96,76 +159,13 @@ router.get('/dashboard', async (req, res) => {
       };
     });
 
-    const practiceAgg = await db.get(
-      `SELECT COUNT(*)::int AS total_attempts,
-              COUNT(*) FILTER (WHERE is_correct = TRUE)::int AS correct_answers,
-              COUNT(*) FILTER (WHERE is_correct = FALSE)::int AS wrong_answers
-       FROM cuet_practice_attempts
-       WHERE student_id = $1`,
-      [student.id]
-    );
-
-    const mockAgg = await db.get(
-      `SELECT COUNT(*)::int AS total_mocks,
-              COALESCE(ROUND(AVG(accuracy), 1), 0) AS avg_mock_accuracy,
-              COALESCE(MAX(score), 0)::int AS best_score
-       FROM cuet_mock_test_attempts
-       WHERE student_id = $1 AND status = 'completed'`,
-      [student.id]
-    );
-
-    // Continue learning (only if last visited unit & subject are still enabled & assigned)
-    let continueLearning = null;
-    if (student.last_visited_unit_id && student.last_visited_subject_id) {
-      const check = await assertStudentUnitAccess(student, student.last_visited_unit_id, true);
-      if (check.allowed) {
-        continueLearning = {
-          subject_id: check.subject.id,
-          subject_name: check.subject.name,
-          unit_id: check.unit.id,
-          unit_number: check.unit.unit_number,
-          unit_name: check.unit.name
-        };
-      }
-    }
-
-    const recentPractice = await db.all(
-      `SELECT pa.id, pa.is_correct, pa.selected_option, pa.answered_at,
-              pa.question_snapshot->>'question_text' AS question_text,
-              s.name AS subject_name, u.name AS unit_name
-       FROM cuet_practice_attempts pa
-       LEFT JOIN cuet_subjects s ON s.id = pa.subject_id
-       LEFT JOIN cuet_units u ON u.id = pa.unit_id
-       WHERE pa.student_id = $1
-       ORDER BY pa.answered_at DESC
-       LIMIT 6`,
-      [student.id]
-    );
-
-    const recentMocks = await db.all(
-      `SELECT mta.id, mta.mock_test_id, mta.test_name, mta.score, mta.total_questions,
-              mta.correct_count, mta.wrong_count, mta.accuracy, mta.submitted_at,
-              s.name AS subject_name
-       FROM cuet_mock_test_attempts mta
-       LEFT JOIN cuet_subjects s ON s.id = mta.subject_id
-       WHERE mta.student_id = $1 AND mta.status = 'completed'
-       ORDER BY mta.submitted_at DESC NULLS LAST
-       LIMIT 5`,
-      [student.id]
-    );
-
-    const notifications = await db.all(
-      `SELECT id, type, title, message, link_target, is_read, created_at
-       FROM cuet_notifications
-       WHERE student_id = $1
-       ORDER BY created_at DESC
-       LIMIT 6`,
-      [student.id]
-    );
-    const unreadRow = await db.get(
-      `SELECT COUNT(*)::int AS unread FROM cuet_notifications WHERE student_id = $1 AND is_read = FALSE`,
-      [student.id]
-    );
+    const continueLearning = continueCheck && continueCheck.allowed ? {
+      subject_id: continueCheck.subject.id,
+      subject_name: continueCheck.subject.name,
+      unit_id: continueCheck.unit.id,
+      unit_number: continueCheck.unit.unit_number,
+      unit_name: continueCheck.unit.name
+    } : null;
 
     const totalCompletedUnits = enrichedSubjects.reduce((s, x) => s + x.completed_units, 0);
     const totalPendingUnits = enrichedSubjects.reduce((s, x) => s + x.pending_units, 0);
@@ -785,37 +785,38 @@ router.post('/notes/:id/download-track', async (req, res) => {
 router.get('/mock-tests', async (req, res) => {
   try {
     const student = req.cuetUser;
-    const tests = await db.all(
-      `SELECT mt.*, s.name AS subject_name,
-              (SELECT COUNT(*)::int
-               FROM cuet_questions q
-               JOIN cuet_units u ON u.id = q.unit_id
-               WHERE q.subject_id = mt.subject_id AND q.is_active = TRUE AND u.is_enabled = TRUE) AS available_questions,
-              (SELECT COUNT(*)::int
-               FROM cuet_mock_test_attempts a
-               WHERE a.mock_test_id = mt.id AND a.student_id = $1 AND a.status = 'completed') AS my_attempts
-       FROM cuet_mock_tests mt
-       JOIN cuet_subjects s ON s.id = mt.subject_id
-       WHERE mt.is_available = TRUE
-         AND s.is_enabled = TRUE
-         AND ($2::boolean = TRUE OR EXISTS (
-           SELECT 1 FROM cuet_student_subjects ss WHERE ss.student_id = $1 AND ss.subject_id = s.id
-         ))
-       ORDER BY s.sort_order ASC, mt.id DESC`,
-      [student.id, student.assign_all_subjects]
-    );
-
-    const recentAttempts = await db.all(
-      `SELECT mta.id, mta.mock_test_id, mta.test_name, mta.subject_id, s.name AS subject_name,
-              mta.status, mta.total_questions, mta.correct_count, mta.wrong_count, mta.unanswered_count,
-              mta.score, mta.accuracy, mta.timed_out, mta.started_at, mta.submitted_at
-       FROM cuet_mock_test_attempts mta
-       LEFT JOIN cuet_subjects s ON s.id = mta.subject_id
-       WHERE mta.student_id = $1
-       ORDER BY mta.started_at DESC
-       LIMIT 25`,
-      [student.id]
-    );
+    const [tests, recentAttempts] = await Promise.all([
+      db.all(
+        `SELECT mt.*, s.name AS subject_name,
+                (SELECT COUNT(*)::int
+                 FROM cuet_questions q
+                 JOIN cuet_units u ON u.id = q.unit_id
+                 WHERE q.subject_id = mt.subject_id AND q.is_active = TRUE AND u.is_enabled = TRUE) AS available_questions,
+                (SELECT COUNT(*)::int
+                 FROM cuet_mock_test_attempts a
+                 WHERE a.mock_test_id = mt.id AND a.student_id = $1 AND a.status = 'completed') AS my_attempts
+         FROM cuet_mock_tests mt
+         JOIN cuet_subjects s ON s.id = mt.subject_id
+         WHERE mt.is_available = TRUE
+           AND s.is_enabled = TRUE
+           AND ($2::boolean = TRUE OR EXISTS (
+             SELECT 1 FROM cuet_student_subjects ss WHERE ss.student_id = $1 AND ss.subject_id = s.id
+           ))
+         ORDER BY s.sort_order ASC, mt.id DESC`,
+        [student.id, student.assign_all_subjects]
+      ),
+      db.all(
+        `SELECT mta.id, mta.mock_test_id, mta.test_name, mta.subject_id, s.name AS subject_name,
+                mta.status, mta.total_questions, mta.correct_count, mta.wrong_count, mta.unanswered_count,
+                mta.score, mta.accuracy, mta.timed_out, mta.started_at, mta.submitted_at
+         FROM cuet_mock_test_attempts mta
+         LEFT JOIN cuet_subjects s ON s.id = mta.subject_id
+         WHERE mta.student_id = $1
+         ORDER BY mta.started_at DESC
+         LIMIT 25`,
+        [student.id]
+      )
+    ]);
 
     return res.json({ mockTests: tests, attempts: recentAttempts });
   } catch (err) {
@@ -1180,77 +1181,74 @@ router.get('/mock-tests/attempts/:attemptId/review', async (req, res) => {
 router.get('/progress-report', async (req, res) => {
   try {
     const student = req.cuetUser;
-    const subjects = await db.all(
-      `SELECT s.id, s.name, s.is_enabled, s.sort_order
-       FROM cuet_subjects s
-       WHERE ($2::boolean = TRUE OR EXISTS (
-         SELECT 1 FROM cuet_student_subjects ss WHERE ss.student_id = $1 AND ss.subject_id = s.id
-       ))
-       ORDER BY s.sort_order ASC, s.id ASC`,
-      [student.id, student.assign_all_subjects]
-    );
-
-    const units = await db.all(
-      `SELECT u.id, u.subject_id, s.name AS subject_name, u.unit_number, u.name AS unit_name, u.is_enabled,
-              COUNT(DISTINCT q.id)::int AS total_questions,
-              COUNT(DISTINCT m.question_id)::int AS mastered_questions,
-              (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.student_id = $1 AND pa.unit_id = u.id) AS attempts,
-              (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.student_id = $1 AND pa.unit_id = u.id AND pa.is_correct = TRUE) AS correct_attempts
-       FROM cuet_units u
-       JOIN cuet_subjects s ON s.id = u.subject_id
-       LEFT JOIN cuet_questions q ON q.unit_id = u.id AND q.is_active = TRUE
-       LEFT JOIN cuet_unit_mastery m ON m.unit_id = u.id AND m.question_id = q.id AND m.student_id = $1
-       WHERE ($2::boolean = TRUE OR EXISTS (
-         SELECT 1 FROM cuet_student_subjects ss WHERE ss.student_id = $1 AND ss.subject_id = s.id
-       ))
-       GROUP BY u.id, s.name, s.sort_order
-       ORDER BY s.sort_order ASC, u.sort_order ASC, u.unit_number ASC`,
-      [student.id, student.assign_all_subjects]
-    );
-
-    const practiceHistory = await db.all(
-      `SELECT ps.id, ps.subject_id, ps.unit_id, s.name AS subject_name, u.name AS unit_name,
-              ps.total_questions, ps.correct_count, ps.wrong_count, ps.status, ps.started_at, ps.completed_at
-       FROM cuet_practice_sessions ps
-       LEFT JOIN cuet_subjects s ON s.id = ps.subject_id
-       LEFT JOIN cuet_units u ON u.id = ps.unit_id
-       WHERE ps.student_id = $1
-       ORDER BY ps.started_at DESC
-       LIMIT 60`,
-      [student.id]
-    );
-
-    const mockHistory = await db.all(
-      `SELECT mta.id, mta.mock_test_id, mta.test_name, s.name AS subject_name,
-              mta.total_questions, mta.correct_count, mta.wrong_count, mta.unanswered_count,
-              mta.score, mta.accuracy, mta.timed_out, mta.started_at, mta.submitted_at
-       FROM cuet_mock_test_attempts mta
-       LEFT JOIN cuet_subjects s ON s.id = mta.subject_id
-       WHERE mta.student_id = $1 AND mta.status = 'completed'
-       ORDER BY mta.submitted_at DESC NULLS LAST
-       LIMIT 60`,
-      [student.id]
-    );
-
-    const activityHistory = await db.all(
-      `SELECT l.*, s.name AS subject_name, u.name AS unit_name
-       FROM cuet_student_activity_logs l
-       LEFT JOIN cuet_subjects s ON s.id = l.subject_id
-       LEFT JOIN cuet_units u ON u.id = l.unit_id
-       WHERE l.student_id = $1
-       ORDER BY l.created_at DESC
-       LIMIT 80`,
-      [student.id]
-    );
-
-    const totals = await db.get(
-      `SELECT
-         (SELECT COUNT(*)::int FROM cuet_practice_attempts WHERE student_id = $1) AS total_mcq_attempts,
-         (SELECT COUNT(*)::int FROM cuet_practice_attempts WHERE student_id = $1 AND is_correct = TRUE) AS correct_mcq_attempts,
-         (SELECT COUNT(*)::int FROM cuet_practice_attempts WHERE student_id = $1 AND is_correct = FALSE) AS wrong_mcq_attempts,
-         (SELECT COUNT(*)::int FROM cuet_unit_mastery WHERE student_id = $1) AS mastered_questions`,
-      [student.id]
-    );
+    const [subjects, units, practiceHistory, mockHistory, activityHistory, totals] = await Promise.all([
+      db.all(
+        `SELECT s.id, s.name, s.is_enabled, s.sort_order
+         FROM cuet_subjects s
+         WHERE ($2::boolean = TRUE OR EXISTS (
+           SELECT 1 FROM cuet_student_subjects ss WHERE ss.student_id = $1 AND ss.subject_id = s.id
+         ))
+         ORDER BY s.sort_order ASC, s.id ASC`,
+        [student.id, student.assign_all_subjects]
+      ),
+      db.all(
+        `SELECT u.id, u.subject_id, s.name AS subject_name, u.unit_number, u.name AS unit_name, u.is_enabled,
+                COUNT(DISTINCT q.id)::int AS total_questions,
+                COUNT(DISTINCT m.question_id)::int AS mastered_questions,
+                (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.student_id = $1 AND pa.unit_id = u.id) AS attempts,
+                (SELECT COUNT(*)::int FROM cuet_practice_attempts pa WHERE pa.student_id = $1 AND pa.unit_id = u.id AND pa.is_correct = TRUE) AS correct_attempts
+         FROM cuet_units u
+         JOIN cuet_subjects s ON s.id = u.subject_id
+         LEFT JOIN cuet_questions q ON q.unit_id = u.id AND q.is_active = TRUE
+         LEFT JOIN cuet_unit_mastery m ON m.unit_id = u.id AND m.question_id = q.id AND m.student_id = $1
+         WHERE ($2::boolean = TRUE OR EXISTS (
+           SELECT 1 FROM cuet_student_subjects ss WHERE ss.student_id = $1 AND ss.subject_id = s.id
+         ))
+         GROUP BY u.id, s.name, s.sort_order
+         ORDER BY s.sort_order ASC, u.sort_order ASC, u.unit_number ASC`,
+        [student.id, student.assign_all_subjects]
+      ),
+      db.all(
+        `SELECT ps.id, ps.subject_id, ps.unit_id, s.name AS subject_name, u.name AS unit_name,
+                ps.total_questions, ps.correct_count, ps.wrong_count, ps.status, ps.started_at, ps.completed_at
+         FROM cuet_practice_sessions ps
+         LEFT JOIN cuet_subjects s ON s.id = ps.subject_id
+         LEFT JOIN cuet_units u ON u.id = ps.unit_id
+         WHERE ps.student_id = $1
+         ORDER BY ps.started_at DESC
+         LIMIT 60`,
+        [student.id]
+      ),
+      db.all(
+        `SELECT mta.id, mta.mock_test_id, mta.test_name, s.name AS subject_name,
+                mta.total_questions, mta.correct_count, mta.wrong_count, mta.unanswered_count,
+                mta.score, mta.accuracy, mta.timed_out, mta.started_at, mta.submitted_at
+         FROM cuet_mock_test_attempts mta
+         LEFT JOIN cuet_subjects s ON s.id = mta.subject_id
+         WHERE mta.student_id = $1 AND mta.status = 'completed'
+         ORDER BY mta.submitted_at DESC NULLS LAST
+         LIMIT 60`,
+        [student.id]
+      ),
+      db.all(
+        `SELECT l.*, s.name AS subject_name, u.name AS unit_name
+         FROM cuet_student_activity_logs l
+         LEFT JOIN cuet_subjects s ON s.id = l.subject_id
+         LEFT JOIN cuet_units u ON u.id = l.unit_id
+         WHERE l.student_id = $1
+         ORDER BY l.created_at DESC
+         LIMIT 80`,
+        [student.id]
+      ),
+      db.get(
+        `SELECT
+           (SELECT COUNT(*)::int FROM cuet_practice_attempts WHERE student_id = $1) AS total_mcq_attempts,
+           (SELECT COUNT(*)::int FROM cuet_practice_attempts WHERE student_id = $1 AND is_correct = TRUE) AS correct_mcq_attempts,
+           (SELECT COUNT(*)::int FROM cuet_practice_attempts WHERE student_id = $1 AND is_correct = FALSE) AS wrong_mcq_attempts,
+           (SELECT COUNT(*)::int FROM cuet_unit_mastery WHERE student_id = $1) AS mastered_questions`,
+        [student.id]
+      )
+    ]);
 
     const totAttempts = totals?.total_mcq_attempts || 0;
     const totCorrect = totals?.correct_mcq_attempts || 0;

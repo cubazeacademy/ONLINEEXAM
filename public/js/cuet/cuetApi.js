@@ -3,7 +3,47 @@
  */
 (function (global) {
   const CUET_TOKEN_KEY = 'cuet_token';
+  const CUET_USER_KEY = 'cuet_cached_user';
   const MAIN_SSO_TOKEN_KEY = 'edupulse_token';
+  const MAIN_SSO_USER_KEY = 'edupulse_user';
+  const SWR_PREFIX = 'cuet_swr_v1:';
+  const swrMem = new Map();
+  const inflightGets = new Map();
+
+  function readSwr(path) {
+    if (swrMem.has(path)) return swrMem.get(path);
+    try {
+      const raw = sessionStorage.getItem(SWR_PREFIX + path);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        swrMem.set(path, parsed);
+        return parsed;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function writeSwr(path, data) {
+    const entry = { data, ts: Date.now() };
+    swrMem.set(path, entry);
+    try {
+      sessionStorage.setItem(SWR_PREFIX + path, JSON.stringify(entry));
+    } catch (e) {}
+  }
+
+  function invalidateCache(prefix) {
+    for (const k of Array.from(swrMem.keys())) {
+      if (!prefix || k.startsWith(prefix)) swrMem.delete(k);
+    }
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const key = sessionStorage.key(i);
+        if (key && key.startsWith(SWR_PREFIX) && (!prefix || key.slice(SWR_PREFIX.length).startsWith(prefix))) {
+          sessionStorage.removeItem(key);
+        }
+      }
+    } catch (e) {}
+  }
 
   function getAuthHeaders(extraHeaders) {
     const headers = Object.assign({}, extraHeaders || {});
@@ -45,7 +85,63 @@
       err.data = data;
       throw err;
     }
+    if (opts.method !== 'GET' && !path.startsWith('/auth/logout') && !path.includes('/position') && !path.includes('/download-track')) {
+      invalidateCache();
+    }
     return data;
+  }
+
+  function getCached(path) {
+    if (inflightGets.has(path)) return inflightGets.get(path);
+    const p = request(path, { method: 'GET' }).then((data) => {
+      writeSwr(path, data);
+      inflightGets.delete(path);
+      return data;
+    }).catch((err) => {
+      inflightGets.delete(path);
+      throw err;
+    });
+    inflightGets.set(path, p);
+    return p;
+  }
+
+  /**
+   * Stale-While-Revalidate helper for instant tab switches & reloads.
+   * Renders cached entries synchronously when present and revalidates in background.
+   */
+  async function swrMany(paths, onRender, isStillActive, options) {
+    const opts = Object.assign({ freshTtlMs: 12000, backgroundTtlMs: 5000 }, options || {});
+    const now = Date.now();
+    const cachedEntries = paths.map((p) => readSwr(p));
+    const allHit = cachedEntries.every((e) => e && e.data !== undefined);
+
+    if (allHit) {
+      const cachedPayload = cachedEntries.map((e) => e.data);
+      onRender(cachedPayload, { fromCache: true });
+      const oldestTs = Math.min(...cachedEntries.map((e) => e.ts || 0));
+      if (now - oldestTs < opts.freshTtlMs) {
+        return; // Super fast cache hit within TTL
+      }
+      // Background silent refresh
+      try {
+        const fresh = await Promise.all(paths.map((p) => getCached(p)));
+        if (isStillActive && !isStillActive()) return;
+        if (JSON.stringify(fresh) !== JSON.stringify(cachedPayload)) {
+          onRender(fresh, { fromCache: false });
+        }
+      } catch (e) {}
+      return;
+    }
+
+    // Cold fetch (show sleek top bar instead of blocking spinner box)
+    setLoadingBar(true);
+    try {
+      const fresh = await Promise.all(paths.map((p) => getCached(p)));
+      if (isStillActive && !isStillActive()) return;
+      onRender(fresh, { fromCache: false });
+    } finally {
+      setLoadingBar(false);
+    }
   }
 
   async function downloadWithAuth(path, fallbackFilename) {
@@ -78,7 +174,10 @@
 
   const CUET_API = {
     request,
-    get: (path) => request(path, { method: 'GET' }),
+    get: (path) => getCached(path),
+    getFresh: (path) => request(path, { method: 'GET' }),
+    swrMany,
+    invalidateCache,
     post: (path, body) => request(path, { method: 'POST', body }),
     put: (path, body) => request(path, { method: 'PUT', body }),
     patch: (path, body) => request(path, { method: 'PATCH', body }),
@@ -87,7 +186,42 @@
     buildAuthQueryUrl,
     setCuetToken: (t) => (t ? localStorage.setItem(CUET_TOKEN_KEY, t) : localStorage.removeItem(CUET_TOKEN_KEY)),
     getCuetToken: () => localStorage.getItem(CUET_TOKEN_KEY),
-    clearCuetToken: () => localStorage.removeItem(CUET_TOKEN_KEY)
+    clearCuetToken: () => {
+      localStorage.removeItem(CUET_TOKEN_KEY);
+      localStorage.removeItem(CUET_USER_KEY);
+      invalidateCache();
+    },
+    setCachedUser: (u) => {
+      try {
+        if (u) localStorage.setItem(CUET_USER_KEY, JSON.stringify(u));
+        else localStorage.removeItem(CUET_USER_KEY);
+      } catch (e) {}
+    },
+    getCachedUser: () => {
+      try {
+        const raw = localStorage.getItem(CUET_USER_KEY);
+        if (raw) return JSON.parse(raw);
+        if (!localStorage.getItem(CUET_TOKEN_KEY) && localStorage.getItem(MAIN_SSO_TOKEN_KEY)) {
+          const ssoRaw = localStorage.getItem(MAIN_SSO_USER_KEY);
+          if (ssoRaw) {
+            const mu = JSON.parse(ssoRaw);
+            if (mu && (mu.role === 'admin' || mu.role === 'super_admin')) {
+              return {
+                id: mu.id,
+                username: mu.username,
+                full_name: mu.full_name || mu.username,
+                role: 'main_admin',
+                identityType: 'main_admin',
+                isMainAdmin: true,
+                isCuetAdmin: true,
+                isStudent: false
+              };
+            }
+          }
+        }
+      } catch (e) {}
+      return null;
+    }
   };
 
   // IndexedDB Cache for Previously Opened Notes & Downloaded PDFs (Offline Reading Only)
@@ -234,6 +368,11 @@
     });
   }
 
+  function setLoadingBar(active) {
+    const bar = document.getElementById('cuet-top-progress');
+    if (bar) bar.classList.toggle('active', Boolean(active));
+  }
+
   global.CUET_API = CUET_API;
   global.CUET_OFFLINE = CUET_OFFLINE;
   global.CUET_UI = {
@@ -242,6 +381,7 @@
     openModal,
     closeModal,
     formatDate,
-    fileToBase64
+    fileToBase64,
+    setLoadingBar
   };
 })(window);

@@ -20,8 +20,8 @@
   </script>
 </head>
 <body>
-  <!-- Initial Branded Loading Screen -->
-  <div id="cuet-loading-screen" class="cuet-loading-screen">
+  <!-- Initial Branded Loading Screen (Hidden immediately if cached session exists) -->
+  <div id="cuet-loading-screen" class="cuet-loading-screen hidden">
     <div class="cuet-loading-card">
       <img src="/assets/cuet/cuet-logo.svg" alt="CUET Learning Platform" class="cuet-loading-logo" />
       <div class="cuet-spinner"></div>
@@ -115,6 +115,7 @@
 
     <!-- Main Workspace -->
     <div class="cuet-main-wrap">
+      <div id="cuet-top-progress" class="cuet-top-progress"></div>
       <header class="cuet-topbar">
         <div class="cuet-topbar-left">
           <button type="button" id="cuet-menu-toggle" class="cuet-icon-btn" aria-label="Toggle navigation menu">

@@ -355,6 +355,28 @@ h1, h2, h3, h4 {
   min-width: 0;
   display: flex;
   flex-direction: column;
+  position: relative;
+}
+.cuet-top-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  z-index: 200;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(90deg, var(--cuet-primary), var(--cuet-accent), var(--cuet-primary));
+  background-size: 200% 100%;
+  transition: opacity 0.15s ease;
+}
+.cuet-top-progress.active {
+  opacity: 1;
+  animation: cuet-bar-slide 1s linear infinite;
+}
+@keyframes cuet-bar-slide {
+  0% { background-position: 200% 0; }
+  100% { background-position: 0% 0; }
 }
 .cuet-topbar {
   position: sticky;

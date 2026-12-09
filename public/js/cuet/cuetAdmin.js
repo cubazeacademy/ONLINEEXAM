@@ -23,41 +23,40 @@
     logsTab: 'student'
   };
 
-  function renderAdminView(container, route, user) {
+  function renderAdminView(container, route, user, params, isStillHere) {
     switch (route) {
       case 'overview':
-        return renderOverview(container, user);
+        return renderOverview(container, user, false, isStillHere);
       case 'dashboard':
-        return renderOverview(container, user, true);
+        return renderOverview(container, user, true, isStillHere);
       case 'students':
-        return renderStudents(container, user);
+        return renderStudents(container, user, isStillHere);
       case 'subjects':
-        return renderSubjectsAndUnits(container);
+        return renderSubjectsAndUnits(container, isStillHere);
       case 'mcqs':
-        return renderMcqManager(container);
+        return renderMcqManager(container, {}, isStillHere);
       case 'excel-upload':
-        return renderExcelUpload(container);
+        return renderExcelUpload(container, isStillHere);
       case 'notes':
-        return renderNotesManager(container);
+        return renderNotesManager(container, isStillHere);
       case 'mock-tests':
-        return renderMockTestsManager(container);
+        return renderMockTestsManager(container, isStillHere);
       case 'performance':
       case 'reports':
-        return renderReportsAndReset(container);
+        return renderReportsAndReset(container, isStillHere);
       case 'logs':
-        return renderLogs(container);
+        return renderLogs(container, isStillHere);
       default:
-        return renderOverview(container, user);
+        return renderOverview(container, user, false, isStillHere);
     }
   }
 
   // =========================================================================
   // 1. OVERVIEW DASHBOARD (10 real DB metrics + Open Admin Panel + Quick Links)
   // =========================================================================
-  async function renderOverview(container, user, insidePanel) {
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
+  async function renderOverview(container, user, insidePanel, isStillHere) {
     try {
-      const data = await global.CUET_API.get('/admin/overview');
+      await global.CUET_API.swrMany(['/admin/overview'], ([data]) => {
       const s = data.stats || {};
       const maxAttempts = Math.max(1, ...(data.subjectPerformance || []).map((x) => Number(x.practice_attempts || 0)));
 
@@ -171,6 +170,7 @@
       container.querySelectorAll('[data-nav]').forEach((btn) => {
         btn.addEventListener('click', () => global.CUET_APP.navigate(btn.getAttribute('data-nav')));
       });
+      }, isStillHere);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
     }
@@ -179,17 +179,15 @@
   // =========================================================================
   // 2. STUDENT MANAGEMENT (+ CUET Admin Accounts if Main App Admin)
   // =========================================================================
-  async function renderStudents(container, user) {
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
+  async function renderStudents(container, user, isStillHere) {
     try {
-      const [studRes, subjRes, adminsRes] = await Promise.all([
-        global.CUET_API.get('/admin/students'),
-        global.CUET_API.get('/admin/subjects'),
-        user.isMainAdmin ? global.CUET_API.get('/admin/cuet-admins') : Promise.resolve({ admins: [] })
-      ]);
+      const paths = user.isMainAdmin
+        ? ['/admin/students', '/admin/subjects', '/admin/cuet-admins']
+        : ['/admin/students', '/admin/subjects'];
+      await global.CUET_API.swrMany(paths, ([studRes, subjRes, adminsRes]) => {
       state.studentsCache = studRes.students || [];
       state.subjectsCache = subjRes.subjects || [];
-      const cuetAdmins = adminsRes.admins || [];
+      const cuetAdmins = (adminsRes && adminsRes.admins) || [];
 
       const draw = (filterText = '', filterStatus = '') => {
         const filtered = state.studentsCache.filter((st) => {
@@ -308,6 +306,7 @@
       };
 
       draw();
+      }, isStillHere);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
     }
@@ -476,13 +475,9 @@
   // =========================================================================
   // 3. SUBJECT & UNIT MANAGEMENT (Strict hierarchy: Subject -> Units -> MCQs / Notes)
   // =========================================================================
-  async function renderSubjectsAndUnits(container) {
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
+  async function renderSubjectsAndUnits(container, isStillHere) {
     try {
-      const [subjRes, unitRes] = await Promise.all([
-        global.CUET_API.get('/admin/subjects'),
-        global.CUET_API.get('/admin/units')
-      ]);
+      await global.CUET_API.swrMany(['/admin/subjects', '/admin/units'], ([subjRes, unitRes]) => {
       const subjects = subjRes.subjects || [];
       const units = unitRes.units || [];
       state.subjectsCache = subjects;
@@ -642,6 +637,7 @@
           renderSubjectsAndUnits(container);
         });
       });
+      }, isStillHere);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
     }
@@ -719,8 +715,7 @@
   // =========================================================================
   // 4. MANUAL MCQ MANAGEMENT (Text-only 4 options + optional Quick Note)
   // =========================================================================
-  async function renderMcqManager(container, filterState = {}) {
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
+  async function renderMcqManager(container, filterState = {}, isStillHere) {
     try {
       const fSubj = filterState.subject_id || '';
       const fUnit = filterState.unit_id || '';
@@ -732,11 +727,9 @@
       if (fUnit) qs.set('unit_id', fUnit);
       if (fSearch) qs.set('search', fSearch);
 
-      const [subjRes, unitRes, qRes] = await Promise.all([
-        global.CUET_API.get('/admin/subjects'),
-        global.CUET_API.get('/admin/units'),
-        global.CUET_API.get('/admin/questions?' + qs.toString())
-      ]);
+      await global.CUET_API.swrMany(
+        ['/admin/subjects', '/admin/units', '/admin/questions?' + qs.toString()],
+        ([subjRes, unitRes, qRes]) => {
       state.subjectsCache = subjRes.subjects || [];
       state.unitsCache = unitRes.units || [];
       const questions = qRes.questions || [];
@@ -835,6 +828,7 @@
           applyFilters(page);
         });
       });
+      }, isStillHere);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
     }
@@ -907,13 +901,9 @@
   // =========================================================================
   // 5. EXCEL MCQ UPLOAD (Template, Preview, Strict/Partial, Add/Replace, History)
   // =========================================================================
-  async function renderExcelUpload(container) {
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
+  async function renderExcelUpload(container, isStillHere) {
     try {
-      const [subjRes, histRes] = await Promise.all([
-        global.CUET_API.get('/admin/subjects'),
-        global.CUET_API.get('/admin/mcq-excel/history')
-      ]);
+      await global.CUET_API.swrMany(['/admin/subjects', '/admin/mcq-excel/history'], ([subjRes, histRes]) => {
       const subjects = subjRes.subjects || [];
       const history = histRes.history || [];
 
@@ -1073,6 +1063,7 @@
           renderExcelUpload(container);
         }
       });
+      }, isStillHere);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
     }
@@ -1081,14 +1072,9 @@
   // =========================================================================
   // 6. NOTES MANAGEMENT (PDF Upload & Text Notes Editor)
   // =========================================================================
-  async function renderNotesManager(container) {
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
+  async function renderNotesManager(container, isStillHere) {
     try {
-      const [subjRes, unitRes, notesRes] = await Promise.all([
-        global.CUET_API.get('/admin/subjects'),
-        global.CUET_API.get('/admin/units'),
-        global.CUET_API.get('/admin/notes')
-      ]);
+      await global.CUET_API.swrMany(['/admin/subjects', '/admin/units', '/admin/notes'], ([subjRes, unitRes, notesRes]) => {
       state.subjectsCache = subjRes.subjects || [];
       state.unitsCache = unitRes.units || [];
       const notes = notesRes.notes || [];
@@ -1147,6 +1133,7 @@
           renderNotesManager(container);
         });
       });
+      }, isStillHere);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
     }
@@ -1245,13 +1232,9 @@
   // =========================================================================
   // 7. MOCK TESTS CONFIGURATION
   // =========================================================================
-  async function renderMockTestsManager(container) {
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
+  async function renderMockTestsManager(container, isStillHere) {
     try {
-      const [subjRes, mtRes] = await Promise.all([
-        global.CUET_API.get('/admin/subjects'),
-        global.CUET_API.get('/admin/mock-tests')
-      ]);
+      await global.CUET_API.swrMany(['/admin/subjects', '/admin/mock-tests'], ([subjRes, mtRes]) => {
       state.subjectsCache = subjRes.subjects || [];
       const tests = mtRes.mockTests || [];
 
@@ -1307,6 +1290,7 @@
           renderMockTestsManager(container);
         });
       });
+      }, isStillHere);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
     }
@@ -1384,19 +1368,15 @@
   // =========================================================================
   // 8. STUDENT PERFORMANCE, REPORTS, EXCEL/PDF EXPORT & PROGRESS RESET
   // =========================================================================
-  async function renderReportsAndReset(container) {
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
+  async function renderReportsAndReset(container, isStillHere) {
     try {
       const f = state.reportsFilter;
       const params = new URLSearchParams();
       Object.entries(f).forEach(([k, v]) => { if (v) params.set(k, v); });
 
-      const [studRes, subjRes, unitRes, repRes] = await Promise.all([
-        global.CUET_API.get('/admin/students'),
-        global.CUET_API.get('/admin/subjects'),
-        global.CUET_API.get('/admin/units'),
-        global.CUET_API.get('/admin/reports?' + params.toString())
-      ]);
+      await global.CUET_API.swrMany(
+        ['/admin/students', '/admin/subjects', '/admin/units', '/admin/reports?' + params.toString()],
+        ([studRes, subjRes, unitRes, repRes]) => {
       state.studentsCache = studRes.students || [];
       state.subjectsCache = subjRes.subjects || [];
       state.unitsCache = unitRes.units || [];
@@ -1522,6 +1502,7 @@
           .catch((e) => toast(e.message, 'error'));
       });
       container.querySelector('#rep-open-reset').addEventListener('click', () => openProgressResetModal(() => renderReportsAndReset(container)));
+      }, isStillHere);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
     }
@@ -1593,13 +1574,9 @@
   // =========================================================================
   // 9. ACTIVITY & APPEND-ONLY AUDIT LOGS
   // =========================================================================
-  async function renderLogs(container) {
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
+  async function renderLogs(container, isStillHere) {
     try {
-      const [studLogs, auditLogs] = await Promise.all([
-        global.CUET_API.get('/admin/student-logs'),
-        global.CUET_API.get('/admin/audit-logs')
-      ]);
+      await global.CUET_API.swrMany(['/admin/student-logs', '/admin/audit-logs'], ([studLogs, auditLogs]) => {
 
       const draw = (search = '') => {
         const q = search.toLowerCase();
@@ -1668,6 +1645,7 @@
       };
 
       draw();
+      }, isStillHere);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
     }

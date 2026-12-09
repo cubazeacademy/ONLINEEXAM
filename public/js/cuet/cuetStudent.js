@@ -20,35 +20,35 @@
     }
   }
 
-  function renderStudentView(container, route, user, params = {}) {
+  function renderStudentView(container, route, user, params = {}, isStillHere) {
     if (route !== 'mock-runner') {
       cleanupMockTimer();
     }
     switch (route) {
       case 'dashboard':
       case 'student-dashboard':
-        return renderDashboard(container, user);
+        return renderDashboard(container, user, isStillHere);
       case 'subject':
-        return renderSubjectDetail(container, params.subject_id || state.currentSubjectId);
+        return renderSubjectDetail(container, params.subject_id || state.currentSubjectId, isStillHere);
       case 'practice':
-        return renderUnitPracticeSetup(container, params.unit_id || state.currentUnitId);
+        return renderUnitPracticeSetup(container, params.unit_id || state.currentUnitId, isStillHere);
       case 'notes':
-        return renderNotesLibrary(container, params);
+        return renderNotesLibrary(container, params, isStillHere);
       case 'mock-tests':
-        return renderMockTestsList(container);
+        return renderMockTestsList(container, isStillHere);
       case 'progress-report':
-        return renderProgressReport(container);
+        return renderProgressReport(container, isStillHere);
       case 'profile':
         return renderProfile(container, user);
       default:
-        return renderDashboard(container, user);
+        return renderDashboard(container, user, isStillHere);
     }
   }
 
   // =========================================================================
   // 1. STUDENT LEARNING DASHBOARD
   // =========================================================================
-  async function renderDashboard(container, user) {
+  async function renderDashboard(container, user, isStillHere) {
     if (!navigator.onLine) {
       container.innerHTML = `
         <div class="cuet-alert cuet-alert-warning">
@@ -62,9 +62,8 @@
       return;
     }
 
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
     try {
-      const data = await global.CUET_API.get('/student/dashboard');
+      await global.CUET_API.swrMany(['/student/dashboard'], ([data]) => {
       const a = data.analytics || {};
       const q = data.dailyQuote || {};
       global.CUET_APP.updateNotifBadge(data.unreadNotifications || 0);
@@ -195,6 +194,7 @@
           global.CUET_APP.navigate('subject', { subject_id: state.currentSubjectId });
         });
       });
+      }, isStillHere);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
     }
@@ -203,12 +203,11 @@
   // =========================================================================
   // 2. SUBJECT DETAIL & UNITS
   // =========================================================================
-  async function renderSubjectDetail(container, subjectId) {
+  async function renderSubjectDetail(container, subjectId, isStillHere) {
     if (!subjectId) return global.CUET_APP.navigate('dashboard');
     state.currentSubjectId = Number(subjectId);
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
     try {
-      const res = await global.CUET_API.get(`/student/subjects/${subjectId}`);
+      await global.CUET_API.swrMany([`/student/subjects/${subjectId}`], ([res]) => {
       const sub = res.subject;
       const units = res.units || [];
 
@@ -268,6 +267,7 @@
       container.querySelectorAll('[data-unit-notes]').forEach((b) => {
         b.addEventListener('click', () => global.CUET_APP.navigate('notes', { subject_id: sub.id, unit_id: Number(b.getAttribute('data-unit-notes')) }));
       });
+      }, isStillHere);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
     }
@@ -276,7 +276,7 @@
   // =========================================================================
   // 3. UNIT MCQ PRACTICE (Resume / New Session / One vs All / Quick Note Rule)
   // =========================================================================
-  async function renderUnitPracticeSetup(container, unitId) {
+  async function renderUnitPracticeSetup(container, unitId, isStillHere) {
     if (!navigator.onLine) {
       container.innerHTML = `
         <div class="cuet-alert cuet-alert-danger">
@@ -290,10 +290,9 @@
 
     if (!unitId) return global.CUET_APP.navigate('dashboard');
     state.currentUnitId = Number(unitId);
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
 
     try {
-      const res = await global.CUET_API.get(`/student/units/${unitId}/practice/status`);
+      await global.CUET_API.swrMany([`/student/units/${unitId}/practice/status`], ([res]) => {
       const sum = res.summary || {};
 
       container.innerHTML = `
@@ -385,6 +384,7 @@
         container.querySelector('#pr-resume-btn').addEventListener('click', () => launchSession('resume'));
       }
       container.querySelector('#pr-new-btn').addEventListener('click', () => launchSession('new'));
+      }, isStillHere);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
     }
@@ -561,26 +561,13 @@
   // =========================================================================
   // 4. STUDENT NOTES LIBRARY & READER (with Offline Cache Support)
   // =========================================================================
-  async function renderNotesLibrary(container, params = {}) {
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
+  async function renderNotesLibrary(container, params = {}, isStillHere) {
     if (params.note_id && navigator.onLine) {
       return openNoteReader(container, params.note_id, params);
     }
 
     try {
-      let notes = [];
-      let isOfflineView = false;
-      if (navigator.onLine) {
-        const qs = new URLSearchParams();
-        if (params.subject_id) qs.set('subject_id', params.subject_id);
-        if (params.unit_id) qs.set('unit_id', params.unit_id);
-        const res = await global.CUET_API.get('/student/notes?' + qs.toString());
-        notes = res.notes || [];
-      } else {
-        isOfflineView = true;
-        notes = await global.CUET_OFFLINE.listNotes();
-      }
-
+      const renderList = (notes, isOfflineView) => {
       container.innerHTML = `
         <div class="cuet-page-header">
           <div>
@@ -611,13 +598,26 @@
       container.querySelectorAll('[data-read-note]').forEach((b) => {
         b.addEventListener('click', () => openNoteReader(container, Number(b.getAttribute('data-read-note')), params));
       });
+      };
+
+      if (navigator.onLine) {
+        const qs = new URLSearchParams();
+        if (params.subject_id) qs.set('subject_id', params.subject_id);
+        if (params.unit_id) qs.set('unit_id', params.unit_id);
+        await global.CUET_API.swrMany(['/student/notes?' + qs.toString()], ([res]) => {
+          renderList(res.notes || [], false);
+        }, isStillHere);
+      } else {
+        const notes = await global.CUET_OFFLINE.listNotes();
+        renderList(notes, true);
+      }
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
     }
   }
 
   async function openNoteReader(container, noteId, backParams = {}) {
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
+    global.CUET_UI.setLoadingBar(true);
     try {
       let note = null;
       let pdfBlobUrl = '';
@@ -685,21 +685,22 @@
       }
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
+    } finally {
+      global.CUET_UI.setLoadingBar(false);
     }
   }
 
   // =========================================================================
   // 5. MOCK TEST SYSTEM
   // =========================================================================
-  async function renderMockTestsList(container) {
+  async function renderMockTestsList(container, isStillHere) {
     if (!navigator.onLine) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger"><i class="fa-solid fa-wifi-slash"></i> <strong>Internet Connection Required:</strong> Mock Tests require an active Internet connection.</div>`;
       return;
     }
 
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
     try {
-      const res = await global.CUET_API.get('/student/mock-tests');
+      await global.CUET_API.swrMany(['/student/mock-tests'], ([res]) => {
       const tests = res.mockTests || [];
       const attempts = res.attempts || [];
 
@@ -760,15 +761,17 @@
       container.querySelectorAll('[data-review-att]').forEach((b) => {
         b.addEventListener('click', () => renderMockReviewFromServer(container, Number(b.getAttribute('data-review-att'))));
       });
+      }, isStillHere);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
     }
   }
 
   async function renderMockInstructions(container, testId) {
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
+    global.CUET_UI.setLoadingBar(true);
     try {
       const res = await global.CUET_API.get(`/student/mock-tests/${testId}/instructions`);
+      global.CUET_UI.setLoadingBar(false);
       const mt = res.mockTest;
 
       container.innerHTML = `
@@ -824,6 +827,7 @@
         } catch (err) { toast(err.message, 'error'); }
       });
     } catch (err) {
+      global.CUET_UI.setLoadingBar(false);
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
     }
   }
@@ -1032,12 +1036,14 @@
   }
 
   async function renderMockReviewFromServer(container, attemptId) {
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
+    global.CUET_UI.setLoadingBar(true);
     try {
       const res = await global.CUET_API.get(`/student/mock-tests/attempts/${attemptId}/review`);
       renderMockResultReview(container, res);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
+    } finally {
+      global.CUET_UI.setLoadingBar(false);
     }
   }
 
@@ -1094,10 +1100,9 @@
   // =========================================================================
   // 6. MY PROGRESS REPORT
   // =========================================================================
-  async function renderProgressReport(container) {
-    container.innerHTML = `<div class="cuet-card"><div class="cuet-spinner"></div></div>`;
+  async function renderProgressReport(container, isStillHere) {
     try {
-      const data = await global.CUET_API.get('/student/progress-report');
+      await global.CUET_API.swrMany(['/student/progress-report'], ([data]) => {
       const t = data.totals || {};
 
       container.innerHTML = `
@@ -1185,6 +1190,7 @@
       container.querySelectorAll('[data-pr-rev]').forEach((b) => {
         b.addEventListener('click', () => renderMockReviewFromServer(container, Number(b.getAttribute('data-pr-rev'))));
       });
+      }, isStillHere);
     } catch (err) {
       container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
     }

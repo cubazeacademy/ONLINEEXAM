@@ -13,6 +13,13 @@ const CUET_TOKEN_SECRET = process.env.CUET_AUTH_SECRET || crypto
 
 const STANDARD_TTL_SEC = 60 * 60 * 24 * 7; // 7 days
 const REMEMBER_ME_TTL_SEC = 60 * 60 * 24 * 30; // 30 days
+const AUTH_CACHE_TTL_MS = 15000;
+const cuetUserCache = new Map();
+
+function invalidateCuetAuthCache(userId) {
+  if (userId) cuetUserCache.delete(`cuet:${userId}`);
+  else cuetUserCache.clear();
+}
 
 function base64UrlEncode(input) {
   return Buffer.from(input)
@@ -112,6 +119,12 @@ async function resolveCuetUserFromRequest(req) {
     const decoded = verifyCuetToken(tok);
     if (!decoded) continue;
 
+    const cacheKey = `cuet:${decoded.sub}`;
+    const cached = cuetUserCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { user: cached.user, reason: 'ok' };
+    }
+
     const cuetRow = await db.get(
       `SELECT id, username, full_name, role, student_id_number, phone, email, status,
               assign_all_subjects, last_visited_subject_id, last_visited_unit_id, last_active_at
@@ -123,6 +136,7 @@ async function resolveCuetUserFromRequest(req) {
       return { user: null, reason: 'not_found' };
     }
     if (cuetRow.status !== 'active') {
+      cuetUserCache.delete(cacheKey);
       return { user: null, reason: 'inactive' };
     }
 
@@ -135,27 +149,27 @@ async function resolveCuetUserFromRequest(req) {
       ).catch(() => {});
     }
 
-    return {
-      user: {
-        id: cuetRow.id,
-        identityType: cuetRow.role, // 'cuet_admin' | 'cuet_student'
-        sourceTable: 'cuet_users',
-        username: cuetRow.username,
-        full_name: cuetRow.full_name,
-        role: cuetRow.role,
-        student_id_number: cuetRow.student_id_number || '',
-        phone: cuetRow.phone || '',
-        email: cuetRow.email || '',
-        status: cuetRow.status,
-        assign_all_subjects: Boolean(cuetRow.assign_all_subjects),
-        last_visited_subject_id: cuetRow.last_visited_subject_id || null,
-        last_visited_unit_id: cuetRow.last_visited_unit_id || null,
-        isMainAdmin: false,
-        isCuetAdmin: cuetRow.role === 'cuet_admin',
-        isStudent: cuetRow.role === 'cuet_student'
-      },
-      reason: 'ok'
+    const resolvedUser = {
+      id: cuetRow.id,
+      identityType: cuetRow.role, // 'cuet_admin' | 'cuet_student'
+      sourceTable: 'cuet_users',
+      username: cuetRow.username,
+      full_name: cuetRow.full_name,
+      role: cuetRow.role,
+      student_id_number: cuetRow.student_id_number || '',
+      phone: cuetRow.phone || '',
+      email: cuetRow.email || '',
+      status: cuetRow.status,
+      assign_all_subjects: Boolean(cuetRow.assign_all_subjects),
+      last_visited_subject_id: cuetRow.last_visited_subject_id || null,
+      last_visited_unit_id: cuetRow.last_visited_unit_id || null,
+      isMainAdmin: false,
+      isCuetAdmin: cuetRow.role === 'cuet_admin',
+      isStudent: cuetRow.role === 'cuet_student'
     };
+    if (cuetUserCache.size > 500) cuetUserCache.clear();
+    cuetUserCache.set(cacheKey, { user: resolvedUser, expiresAt: Date.now() + AUTH_CACHE_TTL_MS });
+    return { user: resolvedUser, reason: 'ok' };
   }
 
   // 2. Fallback: Main Application Admin SSO (`users` table admin / super_admin only)
@@ -164,6 +178,12 @@ async function resolveCuetUserFromRequest(req) {
     if (!mainDecoded) continue;
     if (!['admin', 'super_admin'].includes(mainDecoded.role)) {
       return { user: null, reason: 'forbidden_hub_role' };
+    }
+
+    const mCacheKey = `main:${mainDecoded.sub}`;
+    const mCached = cuetUserCache.get(mCacheKey);
+    if (mCached && mCached.expiresAt > Date.now()) {
+      return { user: mCached.user, reason: 'ok' };
     }
 
     const mainUser = await db.get(
@@ -175,21 +195,21 @@ async function resolveCuetUserFromRequest(req) {
       return { user: null, reason: 'inactive' };
     }
 
-    return {
-      user: {
-        id: mainUser.id,
-        identityType: 'main_admin',
-        sourceTable: 'users',
-        username: mainUser.username,
-        full_name: mainUser.full_name || mainUser.username,
-        role: 'main_admin',
-        mainRole: mainUser.role,
-        isMainAdmin: true,
-        isCuetAdmin: true,
-        isStudent: false
-      },
-      reason: 'ok'
+    const resolvedMain = {
+      id: mainUser.id,
+      identityType: 'main_admin',
+      sourceTable: 'users',
+      username: mainUser.username,
+      full_name: mainUser.full_name || mainUser.username,
+      role: 'main_admin',
+      mainRole: mainUser.role,
+      isMainAdmin: true,
+      isCuetAdmin: true,
+      isStudent: false
     };
+    if (cuetUserCache.size > 500) cuetUserCache.clear();
+    cuetUserCache.set(mCacheKey, { user: resolvedMain, expiresAt: Date.now() + AUTH_CACHE_TTL_MS });
+    return { user: resolvedMain, reason: 'ok' };
   }
 
   return { user: null, reason: 'invalid_token' };
@@ -315,5 +335,6 @@ module.exports = {
   requireCuetStudent,
   getStudentAssignedSubjectIds,
   assertStudentSubjectAccess,
-  assertStudentUnitAccess
+  assertStudentUnitAccess,
+  invalidateCuetAuthCache
 };

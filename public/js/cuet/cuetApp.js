@@ -8,6 +8,7 @@
   let currentUser = null;
   let currentRoute = '';
   let currentParams = {};
+  let navSeq = 0;
   let searchTimer = null;
 
   const ADMIN_NAV = [
@@ -115,6 +116,9 @@
     if (!route) route = currentUser.isCuetAdmin ? 'overview' : 'dashboard';
     currentRoute = route;
     currentParams = params || {};
+    navSeq++;
+    const mySeq = navSeq;
+    const isStillHere = () => navSeq === mySeq;
 
     try {
       const hashParts = [route];
@@ -126,9 +130,9 @@
     renderSidebarNav();
     const container = document.getElementById('cuet-main-content');
     if (currentUser.isCuetAdmin) {
-      global.CUET_ADMIN.renderAdminView(container, route, currentUser, params);
+      global.CUET_ADMIN.renderAdminView(container, route, currentUser, params, isStillHere);
     } else {
-      global.CUET_STUDENT.renderStudentView(container, route, currentUser, params);
+      global.CUET_STUDENT.renderStudentView(container, route, currentUser, params, isStillHere);
     }
   }
 
@@ -300,6 +304,7 @@
 
   async function enterAuthenticatedApp(user) {
     currentUser = user;
+    global.CUET_API.setCachedUser(user);
     refreshUserHeader();
     showView('app');
     const initial = parseInitialHash();
@@ -388,6 +393,7 @@
           localStorage.setItem('edupulse_token', res.token);
           localStorage.setItem('edupulse_user', JSON.stringify(res.user));
         }
+        global.CUET_API.invalidateCache();
         await enterAuthenticatedApp(res.user);
       } catch (err) {
         errBox.textContent = err.message || 'Login failed.';
@@ -418,8 +424,28 @@
           return;
         }
       }
+      const cachedUser = global.CUET_API.getCachedUser();
+      if (cachedUser) {
+        // Instant 0ms shell & dashboard render, verify /auth/me silently in background
+        enterAuthenticatedApp(cachedUser);
+        global.CUET_API.getFresh('/auth/me').then((me) => {
+          if (me && me.user) {
+            currentUser = me.user;
+            global.CUET_API.setCachedUser(me.user);
+            refreshUserHeader();
+          }
+        }).catch((e) => {
+          if (e.status === 401 || e.status === 403) {
+            global.CUET_API.clearCuetToken();
+            currentUser = null;
+            showView('login');
+          }
+        });
+        return;
+      }
+      showView('loading');
       try {
-        const me = await global.CUET_API.get('/auth/me');
+        const me = await global.CUET_API.getFresh('/auth/me');
         await enterAuthenticatedApp(me.user);
         return;
       } catch (e) {

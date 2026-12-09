@@ -209,6 +209,7 @@ router.put('/cuet-admins/:id', requireMainAdminForCuet, async (req, res) => {
       previousValue: sanitizeCuetUser(existing),
       newValue: updated
     });
+    invalidateCuetAuthCache(id);
     return res.json({ admin: updated });
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -222,6 +223,7 @@ router.delete('/cuet-admins/:id', requireMainAdminForCuet, async (req, res) => {
     const existing = await db.get(`SELECT id, username, full_name, role, status FROM cuet_users WHERE id = $1 AND role = 'cuet_admin'`, [id]);
     if (!existing) return res.status(404).json({ error: 'CUET Admin not found.' });
     await db.run(`DELETE FROM cuet_users WHERE id = $1`, [id]);
+    invalidateCuetAuthCache(id);
     await logAdminActivity(req.cuetUser, {
       actionType: 'cuet_admin_deleted',
       affectedRecord: `cuet_admin:${existing.username}`,
@@ -517,6 +519,7 @@ router.delete('/students/:id', async (req, res) => {
     if (!existing) return res.status(404).json({ error: 'Student not found.' });
 
     await db.run(`DELETE FROM cuet_users WHERE id = $1`, [id]);
+    invalidateCuetAuthCache(id);
     await logAdminActivity(req.cuetUser, {
       actionType: 'student_deleted',
       affectedRecord: `student:${existing.username}`,

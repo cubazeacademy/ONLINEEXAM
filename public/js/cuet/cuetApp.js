@@ -15,6 +15,7 @@
     { id: 'overview', label: 'Overview', icon: 'fa-compass' },
     { id: 'dashboard', label: 'Dashboard', icon: 'fa-gauge-high' },
     { id: 'students', label: 'Students', icon: 'fa-users' },
+    { id: 'admin-users', label: 'Admin Users', icon: 'fa-user-shield', mainAdminOnly: true },
     { id: 'subjects', label: 'Subjects & Units', icon: 'fa-sitemap' },
     { id: 'mcqs', label: 'MCQ Management', icon: 'fa-list-check' },
     { id: 'excel-upload', label: 'Excel Upload', icon: 'fa-file-excel' },
@@ -84,7 +85,9 @@
 
   function renderSidebarNav() {
     const navEl = document.getElementById('cuet-sidebar-nav');
-    const items = currentUser.isCuetAdmin ? ADMIN_NAV : STUDENT_NAV;
+    const items = currentUser.isCuetAdmin
+      ? ADMIN_NAV.filter((item) => !item.mainAdminOnly || currentUser.isMainAdmin)
+      : STUDENT_NAV;
     navEl.innerHTML = items.map((item) => `
       <button type="button" class="cuet-nav-btn ${currentRoute === item.id ? 'active' : ''}" data-cuet-nav="${item.id}">
         <i class="fa-solid ${item.icon}"></i>
@@ -112,6 +115,10 @@
     if (currentUser.isStudent && isAdminRoute && route !== 'dashboard') {
       toast('Access denied: Admin routes are restricted.', 'error');
       route = 'dashboard';
+    }
+    if (route === 'admin-users' && !currentUser.isMainAdmin) {
+      toast('Only Main Application Admin can manage CUET Admin accounts.', 'error');
+      route = currentUser.isCuetAdmin ? 'overview' : 'dashboard';
     }
     if (!route) route = currentUser.isCuetAdmin ? 'overview' : 'dashboard';
     currentRoute = route;

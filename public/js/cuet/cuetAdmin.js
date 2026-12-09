@@ -31,6 +31,8 @@
         return renderOverview(container, user, true, isStillHere);
       case 'students':
         return renderStudents(container, user, isStillHere);
+      case 'admin-users':
+        return renderAdminUsers(container, user, isStillHere);
       case 'subjects':
         return renderSubjectsAndUnits(container, isStillHere);
       case 'mcqs':
@@ -89,6 +91,7 @@
           <div class="cuet-card-header"><h2 class="cuet-card-title">Quick Management Navigation</h2></div>
           <div class="cuet-actions-row">
             <button type="button" class="cuet-btn cuet-btn-secondary" data-nav="students"><i class="fa-solid fa-user-plus"></i> Manage Students</button>
+            ${user.isMainAdmin ? `<button type="button" class="cuet-btn cuet-btn-secondary" data-nav="admin-users"><i class="fa-solid fa-user-shield"></i> Add Admin User</button>` : ''}
             <button type="button" class="cuet-btn cuet-btn-secondary" data-nav="subjects"><i class="fa-solid fa-sitemap"></i> Subjects &amp; Units</button>
             <button type="button" class="cuet-btn cuet-btn-secondary" data-nav="mcqs"><i class="fa-solid fa-list-check"></i> Add MCQs</button>
             <button type="button" class="cuet-btn cuet-btn-secondary" data-nav="excel-upload"><i class="fa-solid fa-upload"></i> Upload Excel</button>
@@ -266,7 +269,7 @@
 
         container.querySelector('#btn-add-student').addEventListener('click', () => openStudentModal(null, () => renderStudents(container, user)));
         if (user.isMainAdmin && container.querySelector('#btn-manage-cuet-admins')) {
-          container.querySelector('#btn-manage-cuet-admins').addEventListener('click', () => openCuetAdminsModal(cuetAdmins, () => renderStudents(container, user)));
+          container.querySelector('#btn-manage-cuet-admins').addEventListener('click', () => global.CUET_APP.navigate('admin-users'));
         }
 
         container.querySelectorAll('[data-edit-stud]').forEach((b) => {
@@ -404,6 +407,146 @@
         await global.CUET_API.post(`/admin/students/${stud.id}/reset-password`, { new_password });
         toast('Password reset successfully.', 'success');
         closeModal();
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  }
+
+  // =========================================================================
+  // 2B. DEDICATED CUET ADMIN USERS MANAGEMENT (Main Application Admin only)
+  // =========================================================================
+  async function renderAdminUsers(container, user, isStillHere) {
+    if (!user.isMainAdmin) {
+      container.innerHTML = `<div class="cuet-alert cuet-alert-danger">Only Main Application Admin can manage CUET Admin accounts.</div>`;
+      return;
+    }
+    try {
+      await global.CUET_API.swrMany(['/admin/cuet-admins'], ([adminsRes]) => {
+        const admins = adminsRes.admins || [];
+        container.innerHTML = `
+          <div class="cuet-page-header">
+            <div>
+              <h1 class="cuet-page-title">CUET Admin Users</h1>
+              <p class="cuet-page-sub">Create and manage CUET Administrators. CUET Admins have full access to CUET only and cannot access the other 4 portal systems.</p>
+            </div>
+            <button type="button" class="cuet-btn cuet-btn-primary" id="btn-add-cuet-admin-page">
+              <i class="fa-solid fa-user-plus"></i> Add Admin User
+            </button>
+          </div>
+
+          <div class="cuet-card">
+            <div class="cuet-table-wrap">
+              <table class="cuet-table">
+                <thead>
+                  <tr>
+                    <th>Full Name</th>
+                    <th>Username</th>
+                    <th>Email / Phone</th>
+                    <th>Status</th>
+                    <th>Last Active</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${admins.map((a) => `
+                    <tr>
+                      <td><strong>${esc(a.full_name)}</strong></td>
+                      <td><code>@${esc(a.username)}</code></td>
+                      <td>${esc(a.email || '—')}${a.phone ? '<br><small style="color:var(--cuet-text-muted)">' + esc(a.phone) + '</small>' : ''}</td>
+                      <td><span class="cuet-badge ${a.status === 'active' ? 'cuet-badge-success' : 'cuet-badge-danger'}">${esc(a.status)}</span></td>
+                      <td><small>${esc(formatDate(a.last_active_at || a.created_at))}</small></td>
+                      <td>
+                        <div class="cuet-actions-row">
+                          <button type="button" class="cuet-btn cuet-btn-sm cuet-btn-secondary" data-edit-ca="${a.id}" title="Edit / Reset Password"><i class="fa-solid fa-pen"></i> Edit</button>
+                          <button type="button" class="cuet-btn cuet-btn-sm ${a.status === 'active' ? 'cuet-btn-warning' : 'cuet-btn-primary'}" data-toggle-ca-pg="${a.id}" data-cur="${a.status}">${a.status === 'active' ? 'Disable' : 'Enable'}</button>
+                          <button type="button" class="cuet-btn cuet-btn-sm cuet-btn-danger" data-del-ca-pg="${a.id}" title="Delete Admin"><i class="fa-solid fa-trash"></i></button>
+                        </div>
+                      </td>
+                    </tr>
+                  `).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--cuet-text-muted)">No CUET Admin users added yet. Click &ldquo;Add Admin User&rdquo; above to create one.</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+
+        container.querySelector('#btn-add-cuet-admin-page').addEventListener('click', () => {
+          openAdminUserFormModal(null, () => renderAdminUsers(container, user, isStillHere));
+        });
+        container.querySelectorAll('[data-edit-ca]').forEach((b) => {
+          b.addEventListener('click', () => {
+            const adm = admins.find((x) => x.id === Number(b.getAttribute('data-edit-ca')));
+            openAdminUserFormModal(adm, () => renderAdminUsers(container, user, isStillHere));
+          });
+        });
+        container.querySelectorAll('[data-toggle-ca-pg]').forEach((b) => {
+          b.addEventListener('click', async () => {
+            const next = b.getAttribute('data-cur') === 'active' ? 'inactive' : 'active';
+            try {
+              await global.CUET_API.put(`/admin/cuet-admins/${b.getAttribute('data-toggle-ca-pg')}`, { status: next });
+              toast(`Admin ${next === 'active' ? 'enabled' : 'disabled'}.`, 'success');
+              renderAdminUsers(container, user, isStillHere);
+            } catch (err) { toast(err.message, 'error'); }
+          });
+        });
+        container.querySelectorAll('[data-del-ca-pg]').forEach((b) => {
+          b.addEventListener('click', async () => {
+            if (!confirm('Delete this CUET Admin user account permanently?')) return;
+            try {
+              await global.CUET_API.del(`/admin/cuet-admins/${b.getAttribute('data-del-ca-pg')}`);
+              toast('CUET Admin deleted.', 'success');
+              renderAdminUsers(container, user, isStillHere);
+            } catch (err) { toast(err.message, 'error'); }
+          });
+        });
+      }, isStillHere);
+    } catch (err) {
+      container.innerHTML = `<div class="cuet-alert cuet-alert-danger">${esc(err.message)}</div>`;
+    }
+  }
+
+  function openAdminUserFormModal(adm, onSaved) {
+    const isEdit = Boolean(adm);
+    openModal(isEdit ? `Edit CUET Admin: ${adm.full_name}` : 'Add New CUET Admin User', `
+      <form id="cuet-admin-user-form" class="cuet-form">
+        <div class="cuet-grid-2">
+          <div class="cuet-field"><label>Full Name *</label><input class="cuet-input" name="full_name" required value="${esc(adm ? adm.full_name : '')}" /></div>
+          <div class="cuet-field"><label>Username *</label><input class="cuet-input" name="username" required value="${esc(adm ? adm.username : '')}" ${isEdit ? 'disabled' : ''} /></div>
+          <div class="cuet-field"><label>Email (Optional)</label><input class="cuet-input" type="email" name="email" value="${esc(adm ? adm.email : '')}" /></div>
+          <div class="cuet-field"><label>Phone (Optional)</label><input class="cuet-input" name="phone" value="${esc(adm ? adm.phone : '')}" /></div>
+          <div class="cuet-field">
+            <label>${isEdit ? 'New Password (leave blank to keep existing)' : 'Password (min 6 characters) *'}</label>
+            <input class="cuet-input" type="password" name="password" minlength="6" ${isEdit ? '' : 'required'} />
+          </div>
+          <div class="cuet-field">
+            <label>Account Status</label>
+            <select class="cuet-select" name="status">
+              <option value="active" ${!adm || adm.status === 'active' ? 'selected' : ''}>Active</option>
+              <option value="inactive" ${adm && adm.status === 'inactive' ? 'selected' : ''}>Inactive</option>
+            </select>
+          </div>
+        </div>
+        <div class="cuet-actions-row" style="justify-content:flex-end;">
+          <button type="button" class="cuet-btn cuet-btn-secondary" id="adm-cancel">Cancel</button>
+          <button type="submit" class="cuet-btn cuet-btn-primary">${isEdit ? 'Save Admin Changes' : 'Create Admin User'}</button>
+        </div>
+      </form>
+    `);
+
+    document.getElementById('adm-cancel').addEventListener('click', closeModal);
+    document.getElementById('cuet-admin-user-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target).entries());
+      if (isEdit && !body.password) delete body.password;
+      try {
+        if (isEdit) {
+          await global.CUET_API.put(`/admin/cuet-admins/${adm.id}`, body);
+          toast('CUET Admin updated.', 'success');
+        } else {
+          await global.CUET_API.post('/admin/cuet-admins', body);
+          toast('CUET Admin created successfully.', 'success');
+        }
+        closeModal();
+        onSaved();
       } catch (err) { toast(err.message, 'error'); }
     });
   }

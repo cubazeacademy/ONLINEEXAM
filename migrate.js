@@ -1,18 +1,27 @@
 require('dotenv').config();
 const { Pool } = require('pg');
 
-const pool = new Pool({
-  host: process.env.DB_HOST || 'aws-0-ap-south-1.pooler.supabase.com',
-  port: parseInt(process.env.DB_PORT || '5432'),
-  database: process.env.DB_NAME || 'postgres',
-  user: process.env.DB_USER || 'postgres.pqbdbjapmdskaziotrlk',
-  password: process.env.DB_PASSWORD || 'Sinan@123@@',
-  ssl: {
-    rejectUnauthorized: false
-  },
-  max: 2,
-  connectionTimeoutMillis: 10000
-});
+const connectionString = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.SUPABASE_DB_URL;
+
+const pool = new Pool(
+  connectionString
+    ? {
+        connectionString,
+        ssl: { rejectUnauthorized: false },
+        max: 2,
+        connectionTimeoutMillis: 10000
+      }
+    : {
+        host: process.env.DB_HOST || 'aws-0-ap-south-1.pooler.supabase.com',
+        port: parseInt(process.env.DB_PORT || '5432', 10),
+        database: process.env.DB_NAME || 'postgres',
+        user: process.env.DB_USER || 'postgres.pqbdbjapmdskaziotrlk',
+        password: process.env.DB_PASSWORD || 'Sinan@123@@',
+        ssl: { rejectUnauthorized: false },
+        max: 2,
+        connectionTimeoutMillis: 10000
+      }
+);
 
 async function runMigration() {
   console.log('🚀 Starting Database Migration & Department-Wise Schema Isolation...');

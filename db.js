@@ -2,16 +2,24 @@ require('dotenv').config();
 const { Pool } = require('pg');
 
 const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const connectionString = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.SUPABASE_DB_URL;
+
+const poolConfig = connectionString
+  ? {
+      connectionString,
+      ssl: { rejectUnauthorized: false }
+    }
+  : {
+      host: process.env.DB_HOST || 'aws-0-ap-south-1.pooler.supabase.com',
+      port: parseInt(process.env.DB_PORT || '5432', 10),
+      database: process.env.DB_NAME || 'postgres',
+      user: process.env.DB_USER || 'postgres.pqbdbjapmdskaziotrlk',
+      password: process.env.DB_PASSWORD || 'Sinan@123@@',
+      ssl: { rejectUnauthorized: false }
+    };
 
 const pool = new Pool({
-  host: process.env.DB_HOST || 'aws-0-ap-south-1.pooler.supabase.com',
-  port: parseInt(process.env.DB_PORT || '5432', 10),
-  database: process.env.DB_NAME || 'postgres',
-  user: process.env.DB_USER || 'postgres.pqbdbjapmdskaziotrlk',
-  password: process.env.DB_PASSWORD || 'Sinan@123@@',
-  ssl: {
-    rejectUnauthorized: false
-  },
+  ...poolConfig,
   // Serverless functions scale horizontally across instances; keep per-instance pool compact
   max: parseInt(process.env.DB_POOL_MAX || (isServerless ? '5' : '10'), 10),
   idleTimeoutMillis: isServerless ? 10000 : 30000,

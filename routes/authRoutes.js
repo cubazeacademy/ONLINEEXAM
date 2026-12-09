@@ -72,7 +72,13 @@ router.post('/login', async (req, res) => {
     });
   } catch (err) {
     console.error('Login error:', err);
-    res.status(500).json({ error: err.message });
+    const msg = String(err.message || '');
+    if (msg.includes('tenant/user') || msg.includes('ENOTFOUND') || msg.includes('ECONNREFUSED') || msg.includes('timeout')) {
+      return res.status(503).json({
+        error: `Database unavailable (${msg}). Please resume/restore the Supabase project in Supabase Dashboard or update DATABASE_URL / DB_* environment variables.`
+      });
+    }
+    res.status(500).json({ error: msg });
   }
 });
 

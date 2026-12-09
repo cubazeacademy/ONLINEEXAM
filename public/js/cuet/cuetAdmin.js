@@ -101,46 +101,25 @@
           </div>
         </div>
 
-        <div class="cuet-grid-2">
-          <div class="cuet-card">
-            <div class="cuet-card-header"><h2 class="cuet-card-title">Subject-wise Performance</h2></div>
-            <div style="display:flex;flex-direction:column;gap:14px;">
-              ${(data.subjectPerformance || []).map((sp) => {
-                const pAcc = sp.practice_attempts > 0 ? ((sp.practice_correct / sp.practice_attempts) * 100).toFixed(1) : '0.0';
-                const barW = Math.round(((sp.practice_attempts || 0) / maxAttempts) * 100);
-                return `
-                  <div style="padding:12px;border:1px solid var(--cuet-border);border-radius:12px;">
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
-                      <strong>${esc(sp.name)} ${sp.is_enabled ? '' : '<span class="cuet-badge cuet-badge-warning">Locked</span>'}</strong>
-                      <span class="cuet-badge cuet-badge-info">${sp.units_count} Units &bull; ${sp.questions_count} MCQs</span>
-                    </div>
-                    <div class="cuet-progress-track" style="margin-bottom:6px;"><div class="cuet-progress-fill" style="width:${barW}%"></div></div>
-                    <div style="font-size:0.8rem;color:var(--cuet-text-muted);display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;">
-                      <span>Practice Attempts: <strong>${sp.practice_attempts}</strong> (${pAcc}% accuracy)</span>
-                      <span>Mock Attempts: <strong>${sp.mock_attempts}</strong> (Avg ${sp.avg_mock_accuracy}%)</span>
-                    </div>
-                  </div>`;
-              }).join('') || '<p style="color:var(--cuet-text-muted)">No subjects found.</p>'}
-            </div>
-          </div>
-
-          <div class="cuet-card">
-            <div class="cuet-card-header"><h2 class="cuet-card-title">Recent Student Activities</h2></div>
-            <div class="cuet-table-wrap">
-              <table class="cuet-table">
-                <thead><tr><th>Student</th><th>Activity</th><th>Context</th><th>Time</th></tr></thead>
-                <tbody>
-                  ${(data.recentActivities || []).map((a) => `
-                    <tr>
-                      <td><strong>${esc(a.student_name || a.username)}</strong></td>
-                      <td><span class="cuet-badge cuet-badge-info">${esc(a.activity_type)}</span></td>
-                      <td>${esc(a.subject_name || '')}${a.unit_name ? ' / ' + esc(a.unit_name) : ''}</td>
-                      <td><small>${esc(formatDate(a.created_at))}</small></td>
-                    </tr>
-                  `).join('') || '<tr><td colspan="4" style="text-align:center;color:var(--cuet-text-muted)">No student activities logged yet.</td></tr>'}
-                </tbody>
-              </table>
-            </div>
+        <div class="cuet-card">
+          <div class="cuet-card-header"><h2 class="cuet-card-title">Subject-wise Performance</h2></div>
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            ${(data.subjectPerformance || []).map((sp) => {
+              const pAcc = sp.practice_attempts > 0 ? ((sp.practice_correct / sp.practice_attempts) * 100).toFixed(1) : '0.0';
+              const barW = Math.round(((sp.practice_attempts || 0) / maxAttempts) * 100);
+              return `
+                <div style="padding:12px;border:1px solid var(--cuet-border);border-radius:12px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+                    <strong>${esc(sp.name)} ${sp.is_enabled ? '' : '<span class="cuet-badge cuet-badge-warning">Locked</span>'}</strong>
+                    <span class="cuet-badge cuet-badge-info">${sp.units_count} Units &bull; ${sp.questions_count} MCQs</span>
+                  </div>
+                  <div class="cuet-progress-track" style="margin-bottom:6px;"><div class="cuet-progress-fill" style="width:${barW}%"></div></div>
+                  <div style="font-size:0.8rem;color:var(--cuet-text-muted);display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+                    <span>Practice Attempts: <strong>${sp.practice_attempts}</strong> (${pAcc}% accuracy)</span>
+                    <span>Mock Attempts: <strong>${sp.mock_attempts}</strong> (Avg ${sp.avg_mock_accuracy}%)</span>
+                  </div>
+                </div>`;
+            }).join('') || '<p style="color:var(--cuet-text-muted)">No subjects found.</p>'}
           </div>
         </div>
 

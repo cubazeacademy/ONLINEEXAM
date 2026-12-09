@@ -1,5 +1,5 @@
 /* CUET Learning Platform Service Worker — Limited Offline Support for Notes & App Shell Only */
-const CACHE_NAME = 'cuet-learning-offline-v2';
+const CACHE_NAME = 'cuet-learning-offline-v3';
 const STATIC_ASSETS = [
   '/cuet',
   '/cuet.html',

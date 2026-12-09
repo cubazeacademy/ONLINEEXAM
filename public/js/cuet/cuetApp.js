@@ -34,6 +34,17 @@
     { id: 'profile', label: 'Profile & Password', icon: 'fa-user-gear' }
   ];
 
+  const STUDENT_ALLOWED_ROUTES = new Set([
+    'dashboard',
+    'student-dashboard',
+    'subject',
+    'practice',
+    'notes',
+    'mock-tests',
+    'progress-report',
+    'profile'
+  ]);
+
   function applyTheme(theme) {
     const clean = theme === 'dark' ? 'dark' : 'light';
     document.documentElement.setAttribute('data-theme', clean);
@@ -111,9 +122,10 @@
 
   function navigate(route, params = {}) {
     if (!currentUser) return;
-    const isAdminRoute = ADMIN_NAV.some((x) => x.id === route);
-    if (currentUser.isStudent && isAdminRoute && route !== 'dashboard') {
-      toast('Access denied: Admin routes are restricted.', 'error');
+    if (currentUser.isStudent && route && !STUDENT_ALLOWED_ROUTES.has(route)) {
+      if (route !== 'overview') {
+        toast('Access denied: Admin routes are restricted.', 'error');
+      }
       route = 'dashboard';
     }
     if (route === 'admin-users' && !currentUser.isMainAdmin) {
@@ -401,6 +413,7 @@
           localStorage.setItem('edupulse_user', JSON.stringify(res.user));
         }
         global.CUET_API.invalidateCache();
+        window.location.hash = '';
         await enterAuthenticatedApp(res.user);
       } catch (err) {
         errBox.textContent = err.message || 'Login failed.';

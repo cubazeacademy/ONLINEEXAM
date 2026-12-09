@@ -13,6 +13,10 @@
     noteFilterSubject: ''
   };
 
+  function fmtMarks(v) {
+    return Number((Number(v) || 0).toFixed(2));
+  }
+
   function cleanupMockTimer() {
     if (state.mock && state.mock.timerInterval) {
       clearInterval(state.mock.timerInterval);
@@ -154,7 +158,7 @@
               ${(data.recentMocks || []).slice(0, 3).map((m) => `
                 <div style="padding:8px 10px;border-radius:10px;background:var(--cuet-surface-alt);display:flex;justify-content:space-between;align-items:center;">
                   <span><i class="fa-solid fa-stopwatch"></i> <strong>${esc(m.test_name)}</strong> (${esc(m.subject_name)})</span>
-                  <span class="cuet-badge cuet-badge-info">${m.score}/${m.total_questions} (${m.accuracy}%)</span>
+                  <span class="cuet-badge cuet-badge-info">${fmtMarks(m.score)}/${fmtMarks(m.total_possible_marks || m.total_questions)} (${m.accuracy}%)</span>
                 </div>
               `).join('')}
               ${(data.recentPractice || []).slice(0, 3).map((p) => `
@@ -724,6 +728,7 @@
               </div>
               <div style="margin:12px 0;font-size:0.84rem;color:var(--cuet-text-muted);display:flex;flex-wrap:wrap;gap:12px;">
                 <span><i class="fa-solid fa-circle-question"></i> ${Math.min(t.question_count, t.available_questions)} Questions (${t.available_questions} in pool)</span>
+                <span><i class="fa-solid fa-scale-balanced"></i> Marking: +${fmtMarks(t.marks_per_correct != null ? t.marks_per_correct : 1)} / ${Number(t.negative_marks_per_wrong || 0) > 0 ? '-' + fmtMarks(t.negative_marks_per_wrong) : '0'}</span>
                 <span><i class="fa-solid fa-infinity"></i> Attempts: ${t.my_attempts} (Unlimited)</span>
               </div>
               <button type="button" class="cuet-btn cuet-btn-primary" data-open-mt="${t.id}" ${t.available_questions === 0 ? 'disabled' : ''}>
@@ -744,7 +749,7 @@
                     <td><small>${esc(formatDate(a.submitted_at))}</small></td>
                     <td><strong>${esc(a.test_name)}</strong></td>
                     <td>${esc(a.subject_name || '')}</td>
-                    <td>${a.score} / ${a.total_questions}</td>
+                    <td>${fmtMarks(a.score)} / ${fmtMarks(a.total_possible_marks || a.total_questions)}</td>
                     <td><span class="cuet-badge cuet-badge-info">${a.accuracy}%</span></td>
                     <td><button type="button" class="cuet-btn cuet-btn-sm cuet-btn-secondary" data-review-att="${a.id}">Review Answers</button></td>
                   </tr>
@@ -788,13 +793,14 @@
 
           <div class="cuet-kpi-grid" style="margin:18px 0;">
             <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Total Questions</div><div class="cuet-kpi-val">${mt.actual_question_count}</div></div></div>
-            <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Total Marks</div><div class="cuet-kpi-val">${mt.total_marks}</div></div></div>
+            <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Total Marks</div><div class="cuet-kpi-val">${fmtMarks(mt.total_marks)}</div></div></div>
             <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Time Duration</div><div class="cuet-kpi-val" style="font-size:1.25rem;">${mt.is_timed ? `${mt.time_limit_minutes} Mins` : 'Unlimited'}</div></div></div>
           </div>
 
           <ul style="line-height:1.8;padding-left:20px;margin-bottom:20px;font-size:0.93rem;">
-            <li><strong>Correct Answer:</strong> 1 Mark</li>
-            <li><strong>Wrong / Unanswered:</strong> 0 Marks (<strong>No Negative Marking</strong>)</li>
+            <li><strong>Correct Answer:</strong> +${fmtMarks(mt.marks_per_correct)} Mark${Number(mt.marks_per_correct) === 1 ? '' : 's'}</li>
+            <li><strong>Wrong Answer:</strong> ${Number(mt.negative_marks_per_wrong || 0) > 0 ? `<span style="color:var(--cuet-danger);font-weight:700;">-${fmtMarks(mt.negative_marks_per_wrong)} Negative Mark${Number(mt.negative_marks_per_wrong) === 1 ? '' : 's'}</span>` : '0 Marks (<strong>No Negative Marking</strong>)'}</li>
+            <li><strong>Unanswered Questions:</strong> 0 Marks (no marks awarded or deducted)</li>
             <li><strong>Attempts:</strong> Unlimited attempts allowed; previous results are preserved.</li>
             <li>Questions are drawn randomly from all enabled units of <strong>${esc(mt.subject_name)}</strong>.</li>
             ${mt.is_timed ? `<li><strong>Timer Policy:</strong> ${mt.auto_submit_on_timeout ? 'Test will automatically submit when the countdown reaches 00:00.' : 'After timeout, answer selection locks and you must submit manually.'} Warnings appear at 5 minutes and 1 minute remaining.</li>` : ''}
@@ -1050,6 +1056,13 @@
   function renderMockResultReview(container, data) {
     const att = data.attempt || {};
     const review = data.review || [];
+    const posPerQ = fmtMarks(att.marks_per_correct != null ? att.marks_per_correct : 1);
+    const negPerQ = fmtMarks(att.negative_marks_per_wrong != null ? att.negative_marks_per_wrong : 0);
+    const posEarned = fmtMarks(att.positive_marks_earned != null ? att.positive_marks_earned : (att.correct_count || 0) * posPerQ);
+    const negDeducted = fmtMarks(att.negative_marks_deducted != null ? att.negative_marks_deducted : (att.wrong_count || 0) * negPerQ);
+    const maxMarks = fmtMarks(att.total_possible_marks || (att.total_questions || 0) * posPerQ);
+    const finalScore = fmtMarks(att.score);
+
     container.innerHTML = `
       <div class="cuet-page-header">
         <div>
@@ -1060,22 +1073,35 @@
       </div>
 
       <div class="cuet-kpi-grid">
-        <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Total Score</div><div class="cuet-kpi-val" style="color:var(--cuet-primary)">${att.score} / ${att.total_questions}</div></div></div>
-        <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Correct Answers</div><div class="cuet-kpi-val" style="color:var(--cuet-success)">${att.correct_count}</div></div></div>
-        <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Wrong Answers</div><div class="cuet-kpi-val" style="color:var(--cuet-danger)">${att.wrong_count}</div></div></div>
-        <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Unanswered</div><div class="cuet-kpi-val">${att.unanswered_count}</div></div></div>
+        <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Final Score</div><div class="cuet-kpi-val" style="color:var(--cuet-primary)">${finalScore} / ${maxMarks}</div></div></div>
+        <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Correct Answers</div><div class="cuet-kpi-val" style="color:var(--cuet-success)">${att.correct_count}</div><small style="color:var(--cuet-success)">+${posEarned} marks</small></div></div>
+        <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Wrong Answers</div><div class="cuet-kpi-val" style="color:var(--cuet-danger)">${att.wrong_count}</div><small style="color:var(--cuet-danger)">-${negDeducted} marks</small></div></div>
+        <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Unanswered</div><div class="cuet-kpi-val">${att.unanswered_count}</div><small style="color:var(--cuet-text-muted)">0 marks</small></div></div>
+        <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Positive Marks</div><div class="cuet-kpi-val" style="color:var(--cuet-success)">+${posEarned}</div><small style="color:var(--cuet-text-muted)">+${posPerQ} per correct</small></div></div>
+        <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Negative Marks</div><div class="cuet-kpi-val" style="color:var(--cuet-danger)">-${negDeducted}</div><small style="color:var(--cuet-text-muted)">-${negPerQ} per wrong</small></div></div>
         <div class="cuet-kpi-card"><div><div class="cuet-kpi-label">Accuracy</div><div class="cuet-kpi-val">${att.accuracy}%</div></div></div>
+      </div>
+
+      <div class="cuet-alert cuet-alert-info">
+        <strong>Score Calculation:</strong> (${att.correct_count} &times; ${posPerQ}) &minus; (${att.wrong_count} &times; ${negPerQ}) + (${att.unanswered_count} &times; 0) = <strong>${finalScore}</strong> out of ${maxMarks}
       </div>
 
       <div class="cuet-card">
         <div class="cuet-card-header"><h2 class="cuet-card-title">Detailed Question Review</h2></div>
         <div style="display:flex;flex-direction:column;gap:14px;">
-          ${review.map((r) => `
+          ${review.map((r) => {
+            const qMarks = fmtMarks(r.marks_awarded != null ? r.marks_awarded : (r.status === 'correct' ? posPerQ : r.status === 'wrong' ? -negPerQ : 0));
+            const markLabel = r.status === 'correct'
+              ? `Correct (+${qMarks})`
+              : r.status === 'wrong'
+                ? `Wrong (${qMarks})`
+                : 'Unanswered (0)';
+            return `
             <div style="padding:14px;border:1px solid var(--cuet-border);border-radius:12px;background:var(--cuet-surface-alt);">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
                 <strong>Q${r.index}. ${esc(r.unit_name || '')}</strong>
                 <span class="cuet-badge ${r.status === 'correct' ? 'cuet-badge-success' : r.status === 'wrong' ? 'cuet-badge-danger' : 'cuet-badge-muted'}">
-                  ${r.status === 'correct' ? 'Correct (+1)' : r.status === 'wrong' ? 'Wrong (0)' : 'Skipped (0)'}
+                  ${markLabel}
                 </span>
               </div>
               <div style="font-weight:600;margin-bottom:8px;">${esc(r.question_text)}</div>
@@ -1090,7 +1116,7 @@
               </div>
               ${r.quick_note ? `<div class="cuet-quick-note-box" style="margin-top:8px;"><strong>Quick Note:</strong> ${esc(r.quick_note)}</div>` : ''}
             </div>
-          `).join('')}
+          `; }).join('')}
         </div>
       </div>
     `;
@@ -1157,7 +1183,7 @@
                     <tr>
                       <td><strong>${esc(m.test_name)}</strong></td>
                       <td>${esc(m.subject_name || '')}</td>
-                      <td>${m.score}/${m.total_questions}</td>
+                      <td>${fmtMarks(m.score)}/${fmtMarks(m.total_possible_marks || m.total_questions)}</td>
                       <td>${m.accuracy}%</td>
                       <td><button type="button" class="cuet-btn cuet-btn-sm cuet-btn-secondary" data-pr-rev="${m.id}">Review</button></td>
                     </tr>

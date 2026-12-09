@@ -30,6 +30,10 @@ function toInt(val) {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+function round2(val) {
+  return Math.round((Number(val) || 0) * 100) / 100;
+}
+
 function cleanPdfText(str) {
   return String(str || '').replace(/[^\x20-\x7E]/g, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -1681,6 +1685,8 @@ router.post('/mock-tests', async (req, res) => {
       name,
       subject_id,
       question_count = 25,
+      marks_per_correct = 1,
+      negative_marks_per_wrong = 0,
       is_timed = true,
       time_limit_minutes = 30,
       randomize_questions = true,
@@ -1691,23 +1697,33 @@ router.post('/mock-tests', async (req, res) => {
 
     const subjId = toInt(subject_id);
     const qCount = Math.max(1, parseInt(question_count, 10) || 25);
+    const posMarks = round2(marks_per_correct);
+    const negMarks = round2(negative_marks_per_wrong);
     const timeLimit = is_timed ? Math.max(1, parseInt(time_limit_minutes, 10) || 30) : 0;
 
     if (!name || !String(name).trim() || !subjId) {
       return res.status(400).json({ error: 'Test Name and Subject are required.' });
+    }
+    if (!Number.isFinite(posMarks) || posMarks <= 0) {
+      return res.status(400).json({ error: 'Marks for each correct answer must be greater than 0.' });
+    }
+    if (!Number.isFinite(negMarks) || negMarks < 0) {
+      return res.status(400).json({ error: 'Negative marks for each wrong answer cannot be negative.' });
     }
     const subject = await db.get(`SELECT id, name FROM cuet_subjects WHERE id = $1`, [subjId]);
     if (!subject) return res.status(404).json({ error: 'Subject not found.' });
 
     const created = await db.get(
       `INSERT INTO cuet_mock_tests
-       (name, subject_id, question_count, is_timed, time_limit_minutes, randomize_questions, randomize_options, auto_submit_on_timeout, is_available)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       (name, subject_id, question_count, marks_per_correct, negative_marks_per_wrong, is_timed, time_limit_minutes, randomize_questions, randomize_options, auto_submit_on_timeout, is_available)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        RETURNING *`,
       [
         String(name).trim(),
         subjId,
         qCount,
+        posMarks,
+        negMarks,
         Boolean(is_timed),
         timeLimit,
         Boolean(randomize_questions),
@@ -1748,6 +1764,8 @@ router.put('/mock-tests/:id', async (req, res) => {
       name,
       subject_id,
       question_count,
+      marks_per_correct,
+      negative_marks_per_wrong,
       is_timed,
       time_limit_minutes,
       randomize_questions,
@@ -1756,18 +1774,30 @@ router.put('/mock-tests/:id', async (req, res) => {
       is_available
     } = req.body || {};
 
+    const posMarks = marks_per_correct !== undefined ? round2(marks_per_correct) : Number(existing.marks_per_correct || 1);
+    const negMarks = negative_marks_per_wrong !== undefined ? round2(negative_marks_per_wrong) : Number(existing.negative_marks_per_wrong || 0);
+    if (!Number.isFinite(posMarks) || posMarks <= 0) {
+      return res.status(400).json({ error: 'Marks for each correct answer must be greater than 0.' });
+    }
+    if (!Number.isFinite(negMarks) || negMarks < 0) {
+      return res.status(400).json({ error: 'Negative marks for each wrong answer cannot be negative.' });
+    }
+
     const cleanIsTimed = is_timed !== undefined ? Boolean(is_timed) : existing.is_timed;
     const updated = await db.get(
       `UPDATE cuet_mock_tests
-       SET name = $1, subject_id = $2, question_count = $3, is_timed = $4, time_limit_minutes = $5,
-           randomize_questions = $6, randomize_options = $7, auto_submit_on_timeout = $8,
-           is_available = $9, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $10
+       SET name = $1, subject_id = $2, question_count = $3, marks_per_correct = $4, negative_marks_per_wrong = $5,
+           is_timed = $6, time_limit_minutes = $7,
+           randomize_questions = $8, randomize_options = $9, auto_submit_on_timeout = $10,
+           is_available = $11, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $12
        RETURNING *`,
       [
         name !== undefined ? String(name).trim() : existing.name,
         toInt(subject_id) || existing.subject_id,
         Math.max(1, parseInt(question_count, 10) || existing.question_count),
+        posMarks,
+        negMarks,
         cleanIsTimed,
         cleanIsTimed ? Math.max(1, parseInt(time_limit_minutes, 10) || existing.time_limit_minutes || 30) : 0,
         randomize_questions !== undefined ? Boolean(randomize_questions) : existing.randomize_questions,
@@ -1918,7 +1948,10 @@ async function buildAdminReportData(query) {
       SELECT mta.id, mta.student_id, st.full_name AS student_name, st.username,
              s.name AS subject_name, mta.test_name, mta.total_questions,
              mta.correct_count, mta.wrong_count, mta.unanswered_count,
-             mta.score, mta.accuracy, mta.timed_out, mta.started_at, mta.submitted_at
+             mta.marks_per_correct, mta.negative_marks_per_wrong,
+             mta.positive_marks_earned, mta.negative_marks_deducted,
+             mta.total_possible_marks, mta.score, mta.accuracy, mta.timed_out,
+             mta.started_at, mta.submitted_at
       FROM cuet_mock_test_attempts mta
       JOIN cuet_users st ON st.id = mta.student_id
       LEFT JOIN cuet_subjects s ON s.id = mta.subject_id
@@ -1990,10 +2023,14 @@ router.get('/reports/export/excel', async (req, res) => {
       'Student': m.student_name,
       'Subject': m.subject_name || '',
       'Test Name': m.test_name,
-      'Score': m.score,
+      'Final Score': Number(m.score || 0),
+      'Total Marks': Number(m.total_possible_marks || m.total_questions || 0),
       'Total Questions': m.total_questions,
       'Correct': m.correct_count,
+      'Positive Marks': Number(m.positive_marks_earned || 0),
       'Wrong': m.wrong_count,
+      'Negative Marks': Number(m.negative_marks_deducted || 0),
+      'Unanswered': m.unanswered_count,
       'Accuracy (%)': Number(m.accuracy || 0),
       'Submitted At': m.submitted_at ? new Date(m.submitted_at).toISOString() : ''
     }));
@@ -2075,7 +2112,8 @@ router.get('/reports/export/pdf', async (req, res) => {
     y -= 10;
     writeLine('3. Recent Mock Test Results (Up to 30)', { bold: true, size: 11, color: rgb(0.1, 0.25, 0.5), gap: 18 });
     for (const m of report.mockHistory.slice(0, 30)) {
-      writeLine(`${m.student_name} - ${m.test_name} (${m.subject_name || ''}): Score ${m.score}/${m.total_questions} (${m.accuracy}%)`);
+      const maxM = Number(m.total_possible_marks || m.total_questions || 0);
+      writeLine(`${m.student_name} - ${m.test_name} (${m.subject_name || ''}): Score ${Number(m.score)}/${maxM} (${m.accuracy}%)`);
     }
 
     const pdfBytes = await pdfDoc.save();

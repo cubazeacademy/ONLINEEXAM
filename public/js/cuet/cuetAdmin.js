@@ -1403,13 +1403,17 @@
         <div class="cuet-card">
           <div class="cuet-table-wrap">
             <table class="cuet-table">
-              <thead><tr><th>Test Name</th><th>Subject</th><th>Questions (Configured / Pool)</th><th>Timing</th><th>Randomization</th><th>Availability</th><th>Attempts</th><th>Actions</th></tr></thead>
+              <thead><tr><th>Test Name</th><th>Subject</th><th>Questions (Configured / Pool)</th><th>Marking Scheme</th><th>Timing</th><th>Randomization</th><th>Availability</th><th>Attempts</th><th>Actions</th></tr></thead>
               <tbody>
-                ${tests.map((t) => `
+                ${tests.map((t) => {
+                  const pos = Number(t.marks_per_correct != null ? t.marks_per_correct : 1);
+                  const neg = Number(t.negative_marks_per_wrong != null ? t.negative_marks_per_wrong : 0);
+                  return `
                   <tr>
                     <td><strong>${esc(t.name)}</strong></td>
                     <td>${esc(t.subject_name)}</td>
                     <td>${t.question_count} <small style="color:var(--cuet-text-muted)">(${t.available_questions} active)</small></td>
+                    <td><span class="cuet-badge cuet-badge-info">+${pos} / ${neg > 0 ? '-' + neg : '0'}</span></td>
                     <td>${t.is_timed ? `${t.time_limit_minutes} mins (${t.auto_submit_on_timeout ? 'Auto-submit' : 'Manual submit'})` : 'Unlimited'}</td>
                     <td><small>${t.randomize_questions ? 'Rand Q' : 'Ordered Q'} &bull; ${t.randomize_options ? 'Rand Opt' : 'Ordered Opt'}</small></td>
                     <td><span class="cuet-badge ${t.is_available ? 'cuet-badge-success' : 'cuet-badge-muted'}">${t.is_available ? 'Available' : 'Hidden'}</span></td>
@@ -1420,8 +1424,8 @@
                         <button type="button" class="cuet-btn cuet-btn-sm cuet-btn-danger" data-del-mt="${t.id}"><i class="fa-solid fa-trash"></i></button>
                       </div>
                     </td>
-                  </tr>
-                `).join('') || '<tr><td colspan="8" style="text-align:center;color:var(--cuet-text-muted)">No mock tests configured yet.</td></tr>'}
+                  </tr>`;
+                }).join('') || '<tr><td colspan="9" style="text-align:center;color:var(--cuet-text-muted)">No mock tests configured yet.</td></tr>'}
               </tbody>
             </table>
           </div>
@@ -1464,6 +1468,10 @@
           <div class="cuet-field"><label>Number of Questions *</label><input class="cuet-input" type="number" min="1" name="question_count" required value="${esc(mt ? mt.question_count : '25')}" /></div>
         </div>
         <div class="cuet-grid-2">
+          <div class="cuet-field"><label>Marks for Each Correct Answer *</label><input class="cuet-input" type="number" step="0.01" min="0.01" name="marks_per_correct" required value="${esc(mt && mt.marks_per_correct != null ? mt.marks_per_correct : '1')}" /></div>
+          <div class="cuet-field"><label>Negative Marks per Wrong Answer (0 for none)</label><input class="cuet-input" type="number" step="0.01" min="0" name="negative_marks_per_wrong" required value="${esc(mt && mt.negative_marks_per_wrong != null ? mt.negative_marks_per_wrong : '0')}" /></div>
+        </div>
+        <div class="cuet-grid-2">
           <div class="cuet-field">
             <label>Timer Mode</label>
             <select class="cuet-select" name="is_timed" id="mt-is-timed">
@@ -1501,6 +1509,8 @@
         name: fd.get('name'),
         subject_id: Number(fd.get('subject_id')),
         question_count: Number(fd.get('question_count')),
+        marks_per_correct: Number(fd.get('marks_per_correct') || 1),
+        negative_marks_per_wrong: Number(fd.get('negative_marks_per_wrong') || 0),
         is_timed: fd.get('is_timed') === 'true',
         time_limit_minutes: Number(fd.get('time_limit_minutes') || 0),
         randomize_questions: form.querySelector('[name="randomize_questions"]').checked,
@@ -1623,7 +1633,7 @@
                     <tr>
                       <td>${esc(m.student_name)}</td>
                       <td><strong>${esc(m.test_name)}</strong><br><small>${esc(m.subject_name || '')}</small></td>
-                      <td>${m.score} / ${m.total_questions}</td>
+                      <td>${Number(Number(m.score || 0).toFixed(2))} / ${Number(Number(m.total_possible_marks || m.total_questions || 0).toFixed(2))}</td>
                       <td><span class="cuet-badge cuet-badge-info">${m.accuracy}%</span></td>
                     </tr>
                   `).join('') || '<tr><td colspan="4" style="text-align:center;">No mock tests completed yet.</td></tr>'}

@@ -23,6 +23,10 @@ function toInt(val) {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+function round2(val) {
+  return Math.round((Number(val) || 0) * 100) / 100;
+}
+
 const DAILY_QUOTES = [
   { quote: 'Success is the sum of small efforts, repeated day in and day out.', author: 'Robert Collier' },
   { quote: 'Education is the most powerful weapon which you can use to change the world.', author: 'Nelson Mandela' },
@@ -99,7 +103,7 @@ router.get('/dashboard', async (req, res) => {
       db.get(
         `SELECT COUNT(*)::int AS total_mocks,
                 COALESCE(ROUND(AVG(accuracy), 1), 0) AS avg_mock_accuracy,
-                COALESCE(MAX(score), 0)::int AS best_score
+                COALESCE(MAX(score), 0)::numeric(8,2) AS best_score
          FROM cuet_mock_test_attempts
          WHERE student_id = $1 AND status = 'completed'`,
         [student.id]
@@ -121,6 +125,7 @@ router.get('/dashboard', async (req, res) => {
       ),
       db.all(
         `SELECT mta.id, mta.mock_test_id, mta.test_name, mta.score, mta.total_questions,
+                mta.total_possible_marks, mta.positive_marks_earned, mta.negative_marks_deducted,
                 mta.correct_count, mta.wrong_count, mta.accuracy, mta.submitted_at,
                 s.name AS subject_name
          FROM cuet_mock_test_attempts mta
@@ -808,7 +813,10 @@ router.get('/mock-tests', async (req, res) => {
       db.all(
         `SELECT mta.id, mta.mock_test_id, mta.test_name, mta.subject_id, s.name AS subject_name,
                 mta.status, mta.total_questions, mta.correct_count, mta.wrong_count, mta.unanswered_count,
-                mta.score, mta.accuracy, mta.timed_out, mta.started_at, mta.submitted_at
+                mta.marks_per_correct, mta.negative_marks_per_wrong,
+                mta.positive_marks_earned, mta.negative_marks_deducted,
+                mta.total_possible_marks, mta.score, mta.accuracy, mta.timed_out,
+                mta.started_at, mta.submitted_at
          FROM cuet_mock_test_attempts mta
          LEFT JOIN cuet_subjects s ON s.id = mta.subject_id
          WHERE mta.student_id = $1
@@ -852,13 +860,17 @@ router.get('/mock-tests/:id/instructions', async (req, res) => {
     );
     const availableCount = availRow?.cnt || 0;
     const actualCount = Math.min(test.question_count, availableCount);
+    const posMarks = Number(test.marks_per_correct || 1);
+    const negMarks = Number(test.negative_marks_per_wrong || 0);
 
     return res.json({
       mockTest: {
         ...test,
+        marks_per_correct: posMarks,
+        negative_marks_per_wrong: negMarks,
         available_questions: availableCount,
         actual_question_count: actualCount,
-        total_marks: actualCount
+        total_marks: round2(actualCount * posMarks)
       }
     });
   } catch (err) {
@@ -931,11 +943,15 @@ router.post('/mock-tests/:id/start', async (req, res) => {
       };
     });
 
+    const posMarks = Number(test.marks_per_correct || 1);
+    const negMarks = Number(test.negative_marks_per_wrong || 0);
+    const totalPossible = round2(payloadQuestions.length * posMarks);
+
     const attempt = await db.get(
       `INSERT INTO cuet_mock_test_attempts
-       (mock_test_id, student_id, subject_id, test_name, status, is_timed, time_limit_minutes, auto_submit_on_timeout, questions_payload, answers_map, total_questions)
-       VALUES ($1, $2, $3, $4, 'in_progress', $5, $6, $7, $8::jsonb, '{}'::jsonb, $9)
-       RETURNING id, mock_test_id, subject_id, test_name, status, is_timed, time_limit_minutes, auto_submit_on_timeout, total_questions, started_at`,
+       (mock_test_id, student_id, subject_id, test_name, status, is_timed, time_limit_minutes, auto_submit_on_timeout, questions_payload, answers_map, total_questions, marks_per_correct, negative_marks_per_wrong, total_possible_marks)
+       VALUES ($1, $2, $3, $4, 'in_progress', $5, $6, $7, $8::jsonb, '{}'::jsonb, $9, $10, $11, $12)
+       RETURNING id, mock_test_id, subject_id, test_name, status, is_timed, time_limit_minutes, auto_submit_on_timeout, total_questions, marks_per_correct, negative_marks_per_wrong, total_possible_marks, started_at`,
       [
         test.id,
         student.id,
@@ -945,7 +961,10 @@ router.post('/mock-tests/:id/start', async (req, res) => {
         test.time_limit_minutes,
         test.auto_submit_on_timeout,
         JSON.stringify(payloadQuestions),
-        payloadQuestions.length
+        payloadQuestions.length,
+        posMarks,
+        negMarks,
+        totalPossible
       ]
     );
 
@@ -1028,9 +1047,18 @@ router.post('/mock-tests/attempts/:attemptId/answer', async (req, res) => {
 function buildAttemptReviewPayload(attempt) {
   const qs = Array.isArray(attempt.questions_payload) ? attempt.questions_payload : [];
   const ansMap = attempt.answers_map || {};
+  const posMarks = Number(attempt.marks_per_correct != null ? attempt.marks_per_correct : 1);
+  const negMarks = Number(attempt.negative_marks_per_wrong != null ? attempt.negative_marks_per_wrong : 0);
+
   const review = qs.map((q, idx) => {
     const studentAns = ansMap[String(q.id)] || null;
     const isCorrect = studentAns !== null && studentAns === q.correct_option;
+    const qStatus = studentAns === null ? 'unanswered' : (isCorrect ? 'correct' : 'wrong');
+    const marksAwarded = qStatus === 'correct'
+      ? posMarks
+      : qStatus === 'wrong'
+        ? round2(-negMarks)
+        : 0;
     return {
       index: idx + 1,
       id: q.id,
@@ -1043,10 +1071,24 @@ function buildAttemptReviewPayload(attempt) {
       student_answer: studentAns,
       correct_option: q.correct_option,
       is_correct: isCorrect,
-      status: studentAns === null ? 'unanswered' : (isCorrect ? 'correct' : 'wrong'),
+      status: qStatus,
+      marks_awarded: marksAwarded,
       quick_note: q.quick_note || ''
     };
   });
+
+  const correctCount = Number(attempt.correct_count || 0);
+  const wrongCount = Number(attempt.wrong_count || 0);
+  const posEarned = attempt.positive_marks_earned != null && Number(attempt.total_possible_marks || 0) > 0
+    ? Number(attempt.positive_marks_earned)
+    : round2(correctCount * posMarks);
+  const negDeducted = attempt.negative_marks_deducted != null && Number(attempt.total_possible_marks || 0) > 0
+    ? Number(attempt.negative_marks_deducted)
+    : round2(wrongCount * negMarks);
+  const totalPossible = Number(attempt.total_possible_marks || 0) > 0
+    ? Number(attempt.total_possible_marks)
+    : round2(Number(attempt.total_questions || 0) * posMarks);
+
   return {
     attempt: {
       id: attempt.id,
@@ -1055,10 +1097,15 @@ function buildAttemptReviewPayload(attempt) {
       test_name: attempt.test_name,
       status: attempt.status,
       total_questions: attempt.total_questions,
-      correct_count: attempt.correct_count,
-      wrong_count: attempt.wrong_count,
+      correct_count: correctCount,
+      wrong_count: wrongCount,
       unanswered_count: attempt.unanswered_count,
-      score: attempt.score,
+      marks_per_correct: posMarks,
+      negative_marks_per_wrong: negMarks,
+      positive_marks_earned: posEarned,
+      negative_marks_deducted: negDeducted,
+      total_possible_marks: totalPossible,
+      score: Number(attempt.score != null ? attempt.score : round2(posEarned - negDeducted)),
       accuracy: Number(attempt.accuracy || 0),
       timed_out: attempt.timed_out,
       started_at: attempt.started_at,
@@ -1111,7 +1158,12 @@ router.post('/mock-tests/attempts/:attemptId/submit', async (req, res) => {
       }
 
       const totalQ = qs.length;
-      const score = correctCount; // 1 mark per correct, 0 negative
+      const posMarks = Number(row.marks_per_correct != null ? row.marks_per_correct : 1);
+      const negMarks = Number(row.negative_marks_per_wrong != null ? row.negative_marks_per_wrong : 0);
+      const posEarned = round2(correctCount * posMarks);
+      const negDeducted = round2(wrongCount * negMarks);
+      const totalPossible = round2(totalQ * posMarks);
+      const score = round2(posEarned - negDeducted);
       const accuracy = totalQ > 0 ? Number(((correctCount / totalQ) * 100).toFixed(2)) : 0;
       const isTimedOut = Boolean(timed_out) || (Date.now() > deadlineMs);
 
@@ -1122,13 +1174,16 @@ router.post('/mock-tests/attempts/:attemptId/submit', async (req, res) => {
              correct_count = $2,
              wrong_count = $3,
              unanswered_count = $4,
-             score = $5,
-             accuracy = $6,
-             timed_out = $7,
+             positive_marks_earned = $5,
+             negative_marks_deducted = $6,
+             total_possible_marks = $7,
+             score = $8,
+             accuracy = $9,
+             timed_out = $10,
              submitted_at = CURRENT_TIMESTAMP
-         WHERE id = $8
+         WHERE id = $11
          RETURNING *`,
-        [JSON.stringify(finalAnswers), correctCount, wrongCount, unansweredCount, score, accuracy, isTimedOut, attemptId]
+        [JSON.stringify(finalAnswers), correctCount, wrongCount, unansweredCount, posEarned, negDeducted, totalPossible, score, accuracy, isTimedOut, attemptId]
       )).rows[0];
     });
 
@@ -1222,7 +1277,10 @@ router.get('/progress-report', async (req, res) => {
       db.all(
         `SELECT mta.id, mta.mock_test_id, mta.test_name, s.name AS subject_name,
                 mta.total_questions, mta.correct_count, mta.wrong_count, mta.unanswered_count,
-                mta.score, mta.accuracy, mta.timed_out, mta.started_at, mta.submitted_at
+                mta.marks_per_correct, mta.negative_marks_per_wrong,
+                mta.positive_marks_earned, mta.negative_marks_deducted,
+                mta.total_possible_marks, mta.score, mta.accuracy, mta.timed_out,
+                mta.started_at, mta.submitted_at
          FROM cuet_mock_test_attempts mta
          LEFT JOIN cuet_subjects s ON s.id = mta.subject_id
          WHERE mta.student_id = $1 AND mta.status = 'completed'

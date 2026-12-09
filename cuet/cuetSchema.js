@@ -159,6 +159,8 @@ async function applyCuetMigrations() {
       name VARCHAR(255) NOT NULL,
       subject_id INTEGER NOT NULL REFERENCES cuet_subjects(id) ON DELETE CASCADE,
       question_count INTEGER NOT NULL DEFAULT 25,
+      marks_per_correct NUMERIC(6, 2) NOT NULL DEFAULT 1,
+      negative_marks_per_wrong NUMERIC(6, 2) NOT NULL DEFAULT 0,
       is_timed BOOLEAN NOT NULL DEFAULT TRUE,
       time_limit_minutes INTEGER DEFAULT 30,
       randomize_questions BOOLEAN NOT NULL DEFAULT TRUE,
@@ -169,7 +171,7 @@ async function applyCuetMigrations() {
       updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );`,
 
-    // 12. Mock Test Attempts (Unlimited attempts, historical preservation, option mapping)
+    // 12. Mock Test Attempts (Unlimited attempts, historical preservation, option & marking snapshot)
     `CREATE TABLE IF NOT EXISTS cuet_mock_test_attempts (
       id SERIAL PRIMARY KEY,
       mock_test_id INTEGER NOT NULL REFERENCES cuet_mock_tests(id) ON DELETE CASCADE,
@@ -187,7 +189,12 @@ async function applyCuetMigrations() {
       correct_count INTEGER NOT NULL DEFAULT 0,
       wrong_count INTEGER NOT NULL DEFAULT 0,
       unanswered_count INTEGER NOT NULL DEFAULT 0,
-      score INTEGER NOT NULL DEFAULT 0,
+      marks_per_correct NUMERIC(6, 2) NOT NULL DEFAULT 1,
+      negative_marks_per_wrong NUMERIC(6, 2) NOT NULL DEFAULT 0,
+      positive_marks_earned NUMERIC(8, 2) NOT NULL DEFAULT 0,
+      negative_marks_deducted NUMERIC(8, 2) NOT NULL DEFAULT 0,
+      total_possible_marks NUMERIC(8, 2) NOT NULL DEFAULT 0,
+      score NUMERIC(8, 2) NOT NULL DEFAULT 0,
       accuracy NUMERIC(5, 2) NOT NULL DEFAULT 0,
       started_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
       submitted_at TIMESTAMPTZ
@@ -297,6 +304,23 @@ async function applyCuetMigrations() {
   for (const sql of ddlStatements) {
     await db.query(sql);
   }
+
+  // Safe incremental column migrations for existing Mock Tests & Attempts (preserving all records)
+  const alterStatements = [
+    `ALTER TABLE cuet_mock_tests ADD COLUMN IF NOT EXISTS marks_per_correct NUMERIC(6, 2) NOT NULL DEFAULT 1;`,
+    `ALTER TABLE cuet_mock_tests ADD COLUMN IF NOT EXISTS negative_marks_per_wrong NUMERIC(6, 2) NOT NULL DEFAULT 0;`,
+    `ALTER TABLE cuet_mock_test_attempts ALTER COLUMN score TYPE NUMERIC(8, 2);`,
+    `ALTER TABLE cuet_mock_test_attempts ADD COLUMN IF NOT EXISTS marks_per_correct NUMERIC(6, 2) NOT NULL DEFAULT 1;`,
+    `ALTER TABLE cuet_mock_test_attempts ADD COLUMN IF NOT EXISTS negative_marks_per_wrong NUMERIC(6, 2) NOT NULL DEFAULT 0;`,
+    `ALTER TABLE cuet_mock_test_attempts ADD COLUMN IF NOT EXISTS positive_marks_earned NUMERIC(8, 2) NOT NULL DEFAULT 0;`,
+    `ALTER TABLE cuet_mock_test_attempts ADD COLUMN IF NOT EXISTS negative_marks_deducted NUMERIC(8, 2) NOT NULL DEFAULT 0;`,
+    `ALTER TABLE cuet_mock_test_attempts ADD COLUMN IF NOT EXISTS total_possible_marks NUMERIC(8, 2) NOT NULL DEFAULT 0;`,
+    `UPDATE cuet_mock_test_attempts SET positive_marks_earned = correct_count, total_possible_marks = total_questions WHERE total_possible_marks = 0 AND total_questions > 0;`
+  ];
+  for (const alt of alterStatements) {
+    await db.query(alt);
+  }
+
   for (const idx of indexStatements) {
     await db.query(idx);
   }

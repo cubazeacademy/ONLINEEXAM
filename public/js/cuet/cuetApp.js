@@ -28,6 +28,7 @@
 
   const STUDENT_NAV = [
     { id: 'dashboard', label: 'Dashboard', icon: 'fa-house' },
+    { id: 'mcq-practice', label: 'MCQ Practice', icon: 'fa-list-check' },
     { id: 'unit-analytics', label: 'Unit & Subject Analytics', icon: 'fa-chart-bar' },
     { id: 'notes', label: 'Study Notes', icon: 'fa-book-open' },
     { id: 'mock-tests', label: 'Mock Tests', icon: 'fa-stopwatch' },
@@ -38,6 +39,7 @@
   const STUDENT_ALLOWED_ROUTES = new Set([
     'dashboard',
     'student-dashboard',
+    'mcq-practice',
     'unit-analytics',
     'subject',
     'practice',
@@ -103,12 +105,14 @@
     const items = currentUser.isCuetAdmin
       ? ADMIN_NAV.filter((item) => !item.mainAdminOnly || currentUser.isMainAdmin)
       : STUDENT_NAV;
-    const baseHtml = items.map((item) => `
-      <button type="button" class="cuet-nav-btn ${currentRoute === item.id ? 'active' : ''}" data-cuet-nav="${item.id}">
+    const baseHtml = items.map((item) => {
+      const isAct = currentRoute === item.id || (item.id === 'mcq-practice' && currentRoute === 'practice');
+      return `
+      <button type="button" class="cuet-nav-btn ${isAct ? 'active' : ''}" data-cuet-nav="${item.id}">
         <i class="fa-solid ${item.icon}"></i>
         <span class="cuet-nav-label">${esc(item.label)}</span>
-      </button>
-    `).join('');
+      </button>`;
+    }).join('');
 
     let treeHtml = '';
     if (currentUser.isStudent && sidebarSubjectsData.length > 0) {
